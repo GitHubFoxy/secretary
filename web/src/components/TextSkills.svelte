@@ -1,40 +1,18 @@
 <script>
-  import { onMount } from 'svelte';
+  import { skillCatalog } from '../skill-catalog.svelte.js';
   import Icon from './Icon.svelte';
 
   let { agent, request } = $props();
-  let catalog = $state(null);
-  let busy = $state(false);
-  let error = $state('');
-  let disposed = false;
-
   // SkillsScreen remounts this section on agent change or disconnect.
-  onMount(() => {
-    load();
-    return () => { disposed = true; };
-  });
-
-  async function load(rollback) {
-    if (busy || disposed) return;
-    busy = true;
-    error = '';
-    try {
-      const result = await request(rollback ?? {type:'textSkills', id:agent.id});
-      if (disposed) return;
-      if (!Array.isArray(result.items) || typeof result.scope !== 'string' || !Number.isInteger(result.epoch))
-        throw Error('Процедуры недоступны.');
-      catalog = result;
-    } catch (e) {
-      if (disposed) return;
-      catalog = null;
-      error = e.message || 'Процедуры недоступны.';
-    } finally {
-      if (!disposed) busy = false;
-    }
-  }
+  const view = skillCatalog(
+    command => request(command ?? {type:'textSkills', id:agent.id}),
+    'Процедуры недоступны.',
+  );
+  const {catalog, busy, error} = $derived(view.state);
+  const {load} = view;
 
   function rollback(item, version) {
-    if (busy || disposed) return;
+    if (busy || view.disposed) return;
     const {scope, epoch} = catalog;
     const {name, version:expected} = item;
     if (confirm(`Откатить «${name}» с версии ${expected} к версии ${version}?`))

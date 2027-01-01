@@ -1,10 +1,12 @@
+import { workerGroup } from './worker-group';
+import { WorkerPressure } from './resources';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { Image } from './images';
 import type { Role } from './external-mcp';
 
 // Only a definite refusal permits retry. After dispatch, a missing ACK means uncertain delivery.
-export type Steer = (text: string, onDispatching: () => void) => Promise<'accepted' | 'rejected'>;
+export type Steer = (text: string, onDispatching: () => void, onLateAcceptance?: () => void, images?: Image[]) => Promise<'accepted' | 'rejected'>;
 
 // One turn of a harness. Session owns the queue and history; the adapter only speaks the harness protocol.
 // Contract, in order: onSessionId and onEvent any time; onDispatching right before the message is written to the
@@ -29,7 +31,7 @@ export type TurnOptions = {
   onModel?: (model: string, reasoning?: string) => void;
   onSessionId: (id: string) => void;
   onEvent: (event: any) => void;
-  onSteer?: (send: Steer | null) => void;
+  onSteer?: (send: Steer | null, supportsImages?: boolean) => void;
   onPreview?: (text: string | null) => void;
   onDispatching: () => void;
   onAccepted: () => void;
@@ -71,22 +73,29 @@ function safeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 // macOS has no setsid executable. Bun's detached mode creates a separate process group there.
 // If Secretary itself dies, systemd kills whatever is left (secretary.service uses KillMode=control-group).
-export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey, ephemeralFrames }: Pick<TurnOptions, 'interrupt' | 'stop' | 'todoKey' | 'ephemeralFrames'>, env: NodeJS.ProcessEnv = process.env) {
+export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey, ephemeralFrames, mcpRole }: Pick<TurnOptions, 'mcpRole' | 'interrupt' | 'stop' | 'todoKey' | 'ephemeralFrames'>, env: NodeJS.ProcessEnv = process.env) {
   // A missing session folder (deleted worktree, moved project) is the usual cause of
   // "ENOENT: no such file or directory, posix_spawn setsid": fail early with a marker
   // that chat.ts turns into a Russian hint, instead of a raw posix_spawn error.
   if (!existsSync(cwd)) throw new Error(`SESSION_FOLDER_MISSING: нет папки ${cwd}`);
   // setsid itself can start even when the target CLI cannot. Detect that before dispatch.
   if (!Bun.which(args[0], { cwd, PATH: safeEnv(env).PATH })) throw new Error('CLI_MISSING');
+  const group = mcpRole === 'worker' ? workerGroup() : undefined;
   let child: ReturnType<typeof Bun.spawn>;
   try {
-    child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...args] : args, {
+    child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...(group?.command(args) ?? args)] : args, {
       cwd, detached: process.platform === 'darwin', env: {...safeEnv(env), USER_TODO_ACCESS:todoKey}, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
     });
   } catch (error) {
-    if (error instanceof Error && /posix_spawn|enoent|executable not found/i.test(error.message)) throw new Error(`SPAWN_FAILED: ${error.message}`);
+    if (group) void group.finish().catch(error=>console.error('Worker cgroup cleanup',error));
+    if (error instanceof Error && /posix_spawn|enoent|executable not found/i.test(error.message)) throw new Error(`SPAWN_FAILED: ${error.message}`, {cause:error});
     throw error;
   }
+  // Descendants may keep stdout open after the CLI exits. Kill them before waiting for EOF.
+  const cleanup = child.exited.then(() => group?.finish()).catch(error => {
+    console.error('Worker cgroup cleanup',error);
+    return false;
+  });
   // The journal keeps the whole stderr; the owner sees its end when the harness dies.
   let stderrTail = '';
   const decoder = new TextDecoder();
@@ -117,7 +126,7 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
       clearTimeout(deadline);
       kill();
       closed = true;
-      await child.exited;
+      if (await cleanup) throw new WorkerPressure('OOM');
     },
   };
 }

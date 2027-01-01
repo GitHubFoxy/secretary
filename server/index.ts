@@ -26,6 +26,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
+import { receivedMessage } from './message-receipts';
 import { cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
@@ -39,7 +40,7 @@ import { Memory, memorySettings } from './memory';
 import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
 import { draftState, saveDraft } from './drafts';
-import { SECRETARY_ID } from './session';
+import { SECRETARY_ID } from './session-id';
 import { todoAccess } from './todos';
 import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
@@ -141,6 +142,7 @@ const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => 
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId),voiceAccount,undefined,sessions);
+const connectionOwners = new WeakMap<Client,string>();
 const connections=new WeakMap<Client,string>();
 function requireReplyHost(cmd:any) {
   if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
@@ -172,6 +174,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
   ownerMemoryPreview: (cmd,send) => ({card:{type:'ownerMemory',...sessions.facts.ownerMemory.selected(send,cmd.text)}}),
+  memoryRestore: (cmd,send) => ({card:sessions.facts.ownerMemory.restore(send,connections.get(send)!,cmd.token)}),
   memoryDecision: (cmd,send) => sessions.facts.ownerMemory.decide(send,cmd.token,cmd.confirm,memory),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
@@ -230,11 +233,22 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
+  messageReceipt: (cmd, send) => {
+    requireReplyHost(cmd);
+    const identity = connectionOwners.get(send);
+    if (!identity || !auth.active(identity) || auth.uploadScope(identity) !== cmd.uploadScope)
+      throw new Error('Нет доступа к квитанции');
+    const session = sessions.get(cmd.id);
+    session.requireAccess();
+    const id = cmd.clientMessageId;
+    if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Неверный ID сообщения');
+    return {received:receivedMessage(db,session.id,id)};
+  },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
     const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
     if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean);
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean, cmd.refreshUncertain);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
     return {...page,queue: session.queue.list(clean)};
   },
@@ -280,6 +294,12 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
+    if (cmd.files?.length || cmd.receiptScope) {
+      const identity = connectionOwners.get(send);
+      const scope = identity && auth.active(identity) && auth.uploadScope(identity);
+      if (!scope || (cmd.receiptScope && cmd.receiptScope !== scope) || (cmd.uploadScope && cmd.uploadScope !== scope))
+        throw new Error('Доступ к отправке отозван');
+    }
     if (phoneCommand(cmd.text)) throw Error('Обновите интерфейс Secretary и откройте «Управление телефоном» в профиле');
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
@@ -292,7 +312,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
         draftId=current.draftId;
     }
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',peer:send,androidRegistration:cmd.androidRegistration});
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === undefined ? undefined : cmd.mode === 'steer',idempotent:!!cmd.receiptScope,peer:send,androidRegistration:cmd.androidRegistration});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -332,12 +352,13 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      const {device, failureProfile}=socket.data;
+      const {device, identity, failureProfile}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       connections.set(socket.data as Client,device);
+      connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -345,6 +366,7 @@ const server = Bun.serve({
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      sessions.facts.ownerMemory.disconnect(send,connections.get(send)!);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);
@@ -440,8 +462,16 @@ function handleRequest(request: Request, server: any) {
       },
         error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
     }
-    if (url.pathname === '/files' && request.method === 'POST')
-      return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
+    if (url.pathname === '/files' && (request.method === 'POST' || request.method === 'HEAD')) {
+      const identity = auth.identity(request);
+      if (!identity) return new Response(null,{status:401});
+      const scope = auth.uploadScope(identity);
+      if ((request.method === 'HEAD' || request.headers.has('X-Upload-Id')) && (!expectedHost || request.headers.get('X-Upload-Scope') !== scope))
+        return new Response(null,{status:403});
+      if (request.method === 'HEAD') return new Response(null,{status:204, headers:{'Cache-Control':'no-store'}});
+      return saveFile(request, undefined, scope).then(file => auth.active(identity)
+        ? Response.json(file) : new Response(null,{status:401}), () => new Response('Не удалось сохранить файл', {status:400}));
+    }
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);
     if (stored && request.method === 'GET')
       return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview')).then(response => response ?? new Response('Not found', {status:404}));
@@ -541,7 +571,7 @@ function handleRequest(request: Request, server: any) {
     if (url.pathname === '/ws') {
       const identity = auth.identity(request);
       const failureProfile = identity && new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
-      return server.upgrade(request,{data:{device,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+      return server.upgrade(request,{data:{device,identity,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });

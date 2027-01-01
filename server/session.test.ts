@@ -391,9 +391,13 @@ test('NO_REPLY у Specialist не отправляет отчёт родител
   calls[0].start(); calls[0].answer('NO_REPLY'); await tick();
   expect(calls).toHaveLength(1);
 
+  const workerPrompt = child.context.systemPrompt;
+  expect(child.context.systemPrompt).toContain('Никогда не отправляй владельцу CSV');
+  expect(child.context.systemPrompt).not.toContain('preview_html');
+  expect(child.context.mcpUrl).toBeUndefined();
   child.send('задача');
   expect(calls[1].options.mcpUrl).toContain('/mcp/' + child.id);
-  expect(calls[1].options.systemPrompt).toBeUndefined();
+  expect(calls[1].options.systemPrompt).toBe(workerPrompt);
   calls[1].start();
 
   sessions.stop(specialist.id);
@@ -2856,7 +2860,7 @@ test('steer: долгий ход получает отчёт и уточнени
   const next = parent.sendDelegated('новое задание', 'follow_up');
   child.send('анализ'); calls[1].start(); calls[1].answer('вывод');
   await tick();
-  const report = parent.queue.list()[0];
+  const report = parent.queue.list().find(item => item.report)!;
   expect(report.report?.id).toBe(child.id);
   expect(report.mode).toBe('steer');
   expect(parent.deliveryStatus(report.id)).toBe('dispatching');
@@ -3639,7 +3643,7 @@ test('браузер: приоритетное уточнение не выте�
     return 'accepted';
   });
   await tick();
-  expect(received).toEqual(['priority','B']);
+  expect(received).toEqual(['B','priority']);
   calls[0].answer('готово'); await tick();
   expect(calls).toHaveLength(1);
 });
@@ -3647,7 +3651,7 @@ test('браузер: приоритетное уточнение не выте�
 test('браузер: отмена предыдущего сообщения на Node разблокирует уточнения без нового ввода', async () => {
   const {create, calls} = machines();
   const remote = await create({nodeId:'n'});
-  remote.send('A');
+  remote.send('A', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
   calls[0].start();
   const received:string[] = [];
   calls[0].options.onSteer!(async (text, dispatch) => {
@@ -3655,7 +3659,7 @@ test('браузер: отмена предыдущего сообщения н�
     received.push(text);
     return 'accepted';
   });
-  const blocker = remote.send('X');
+  const blocker = remote.send('X', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:false});
   for (const text of ['B','C']) remote.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
   await tick();
   expect(received).toEqual([]);
@@ -3848,6 +3852,51 @@ test('повтор фото доступен только для отменён�
     expect(row).not.toHaveProperty('canRetryPhoto');
   }
   db.close();
+});
+
+for (const specialist of [false,true]) for (const voice of [false,true])
+test(`отмена фото до передачи в активном чате сохраняет ручной повтор, специалист=${specialist}, голос=${voice}`,async()=>{
+  const {db,sessions,calls,create,published}=setup();
+  const target=specialist ? await create() : sessions.get(1);
+  target.send('первый',[],false,voice,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const photo={type:'image/png',data:'iVBORw0KGgo='};
+  const key=crypto.randomUUID();
+  target.send('фото',[photo],false,false,undefined,[],key,undefined,false,{steer:true});
+  sessions.stop(target.id);
+  calls[0].end(false);
+  await tick();
+  const cancelled=published.find(e=>e.type==='cancelled' && e.clientMessageId===key);
+  expect(cancelled.mode).toBe(voice?'follow_up':'steer');
+  const live=chatMessage(cancelled,'',target.id,db);
+  expect(live).toMatchObject({kind:'cancelled',canRetryPhoto:true});
+  if (live?.kind!=='cancelled') throw Error('нет отмены');
+  expect(live.retryPhotoId).toBeString();
+  const row=chatPage(db,target.id).messages.find(m=>m.kind==='cancelled' && m.clientMessageId===key);
+  expect(row).toMatchObject({retryPhotoId:live.retryPhotoId});
+  expect(calls).toHaveLength(1);
+});
+
+test('Stop перед ACK steer не теряет подтверждение до дедлайна',async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('первый'); calls[0].start();
+  const ack=Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return ack.promise});
+  const key=crypto.randomUUID();
+  s.send('второй',[],false,false,undefined,[],key,undefined,false,{steer:true});
+  await tick();
+  sessions.stop(1);
+  expect(s.clientReceipt(key).delivery).toBe('uncertain');
+  ack.resolve('accepted');
+  await tick();
+  calls[0].end(false);
+  await tick();
+  expect(s.clientReceipt(key).delivery).toBe('accepted');
+  expect(calls).toHaveLength(1);
+  const restored=setup(Database.deserialize(db.serialize()));
+  expect(restored.sessions.get(1).clientReceipt(key).delivery).toBe('accepted');
+  expect(restored.calls).toHaveLength(0);
 });
 
 test('две копии отменённого фото дают одну замену независимо от вкладки', async () => {
@@ -4334,6 +4383,384 @@ test('Новая папка на Node до создания Specialist, отка
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
 });
 
+test('в активном ходе Owner опережает поручение и серию отчётов, каждый отчёт сохраняется', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  const a = s.enqueueReport('A');
+  s.sendDelegated('задача','steer');
+  s.send('раз',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  const b = s.enqueueReport('B');
+  s.send('два',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  await tick();
+  expect(seen).toEqual(['раз','два','задача','A\n\nB']);
+  expect(history(s)).toEqual(['user старт','user раз','user два','user задача','user A','user B']);
+  for (const item of [a,b]) expect(s.deliveryStatus(item.id)).toBe('accepted');
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+});
+
+test('без steer фото Owner и следующее сообщение идут перед поручением и отчётом', async () => {
+  const {create,calls} = setup();
+  const s = await create();
+  s.send('старт');
+  calls[0].start();
+  s.enqueueReport('отчёт');
+  s.sendDelegated('задача','steer');
+  s.send('фото',[{type:'image/png', data:'iVBORw0KGgo='}],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('текст',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  for (const text of ['фото','текст','задача','отчёт']) {
+    calls.at(-1)!.answer('ок');
+    await tick();
+    expect(calls.at(-1)!.text).toBe(text);
+    calls.at(-1)!.start();
+  }
+});
+
+test('фото и кадры видео по умолчанию попадают в активный ход с поддержкой изображений', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  const seen:unknown[] = [];
+  calls[0].options.onSteer!(async (text, dispatch, _late, images) => {
+    dispatch();
+    seen.push([text,images]);
+    return 'accepted';
+  },true);
+  const photo = {type:'image/png', data:'iVBORw0KGgo='};
+  const frame = {...photo,video:{seconds:4,time:1}};
+  const key = crypto.randomUUID();
+  const send = () => s.send('фото',[photo],false,false,undefined,[],key,undefined,false,{});
+  send();
+  send();
+  s.send('ролик',[frame],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  expect(seen).toEqual([['фото',[photo]],['ролик',[frame]],['уточнение',[]]]);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  expect(s.queue.list()).toEqual([]);
+});
+
+test('обрыв после передачи группы отчётов оставляет отдельные неопределённые квитанции', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  calls[0].options.onSteer!(async (_, dispatch) => {
+    dispatch();
+    throw Error('EOF');
+  });
+  const a = s.enqueueReport('A');
+  const b = s.enqueueReport('B');
+  await tick();
+  expect(history(s)).toEqual(['user старт','delivery_uncertain A','delivery_uncertain B']);
+  for (const item of [a,b]) expect(s.deliveryStatus(item.id)).toBe('uncertain');
+  expect(s.queue.list()).toEqual([]);
+});
+
+for (const duringLaunch of [false,true]) test('фото Owner не ждёт повторного запуска отчёта, во время запуска='+duringLaunch, async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  const report = s.enqueueReport('отчёт');
+  const photo = () => s.send('фото',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  if (duringLaunch) photo();
+  calls[0].fail(Error('EAGAIN'));
+  await tick();
+  const retryAt = s.queue.list().find(m => m.id === report.id)?.retry?.retryAt;
+  expect(retryAt).toBeNumber();
+  if (!duringLaunch) photo();
+  expect(calls[1]?.text).toBe('фото');
+  expect(s.queue.list().find(m => m.id === report.id)?.retry?.retryAt).toBe(retryAt);
+  calls[1].start();
+  calls[1].answer('ок');
+  await tick();
+  expect(s.queue.list()[0]).toMatchObject({retrying:true,text:'отчёт'});
+  s.stop();
+});
+
+test('поручение без режима не удерживает уточнение Owner', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text,dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  const task = s.sendLegacy('поручение');
+  s.send('уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.enqueueReport('отчёт');
+  await tick();
+  expect(seen).toEqual(['уточнение','отчёт']);
+  expect(s.deliveryStatus(task!)).toBe('queued');
+});
+
+test('подтверждённая диктовка в Specialist опережает поручение без дополнительных прав', async () => {
+  const {LiveChat} = await import('./live-chat');
+  const {sessions,db,calls,create} = setup();
+  const s = await create({parentId:1});
+  s.send('старт',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text,dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  s.sendDelegated('задача','steer');
+  const chat = new LiveChat(sessions, db);
+  chat.send('диктовка','ключ',s.id);
+  expect(s.queue.list().find(m => m.text === 'диктовка')?.ownerInput).toBe(false);
+  await tick();
+  chat.send('диктовка','ключ',s.id);
+  expect(seen).toEqual(['диктовка']);
+  calls[0].answer('личный ответ');
+  await tick();
+  expect(calls[1].text).toBe('задача');
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+});
+
+test('личный ответ Specialist с parent_id=1 не попадает в отчёт о поручении, включая перезапуск', async () => {
+  const {sessions,create,calls,db} = setup();
+  const s = await create({parentId:1});
+  sessions.sendToSpecialist(s.id,'поручение',{delegated:true});
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text,dispatch) => { dispatch(); seen.push(text); return 'accepted'; });
+  s.send('личное',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  expect(seen).toEqual([]);
+  calls[0].answer('итог поручения');
+  await tick();
+  const personal = calls.find(c=>c.text==='личное')!;
+  const report = calls.find(c=>c.text.includes('] итог поручения'))!;
+  report.start();
+  report.answer('NO_REPLY');
+  personal.start();
+  await tick();
+  const restored = setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('личный ответ');
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.sessions.chatHistory(1,20).filter(m=>m.kind==='report')).toMatchObject([{text:'итог поручения'}]);
+  expect(restored.sessions.chatHistory(s.id,20).at(-1)).toMatchObject({text:'личный ответ'});
+});
+
+test.each([false,true])('поздний ACK steer после таймаута и завершения меняет только статус исходного сообщения, фото=%s', async photo=>{
+  const saved = harnessTiming.remoteSteerDeadlineMs;
+  harnessTiming.remoteSteerDeadlineMs = 20;
+  try {
+    const {db,sessions,calls}=setup();
+    const s=sessions.get(1);
+    s.send('занятый ход'); calls[0].start();
+    const ack=Promise.withResolvers<'accepted'>();
+    let dispatched=0;
+    calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();dispatched++;return ack.promise;},true);
+    const key=crypto.randomUUID();
+    const id=s.send('уточнение',photo ? [{type:'image/png',data:'iVBORw0KGgo='}] : [],false,false,undefined,[],key,undefined,false,{steer:true});
+    await tick();
+    calls[0].answer('ответ на первый запрос');
+    await Bun.sleep(50);
+    expect(s.deliveryStatus(id)).toBe('uncertain');
+    const before=chatPage(db,1).messages.find(m=>m.kind==='uncertain');
+    expect(before).toMatchObject({hostReceived:true});
+    ack.resolve('accepted');
+    await tick();
+    expect(s.deliveryStatus(id)).toBe('accepted');
+    expect(calls.length).toBe(1);
+    expect(dispatched).toBe(1);
+    expect(history(s)).toEqual(['user занятый ход','delivery_uncertain уточнение']);
+    const restored=setup(Database.deserialize(db.serialize()));
+    expect(chatPage(restored.db,1).messages.filter(m=>m.cursor===before!.cursor))
+      .toMatchObject([{agentReceived:true,clientMessageId:key}]);
+    expect(restored.calls).toHaveLength(0);
+  } finally { harnessTiming.remoteSteerDeadlineMs=saved; }
+});
+
+test('сверка и защищённый повтор в занятом чате не запускают второй ход', async()=>{
+  const {receivedMessage}=await import('./message-receipts');
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  const key=crypto.randomUUID();
+  const send=(text='уточнение')=>s.send(text,[],false,false,undefined,[],key,undefined,false,{steer:true,idempotent:true});
+  s.send('первый'); calls[0].start();
+  const ack=Promise.withResolvers<'accepted'>();
+  let count=0;
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();count++;return ack.promise;});
+  expect(receivedMessage(db,1,key)).toBe(false);
+  send();
+  await tick();
+  expect(receivedMessage(db,1,key)).toBe(true);
+  expect(receivedMessage(db,2,key)).toBe(false);
+  send();
+  expect(()=>send('другой текст')).toThrow();
+  ack.resolve('accepted');
+  await tick();
+  calls[0].answer('ответ');
+  await tick();
+  send();
+  expect(count).toBe(1);
+  expect(calls).toHaveLength(1);
+  expect(history(s)).toEqual(['user первый','user уточнение']);
+  db.run('DELETE FROM message_receipts WHERE id=?',[key]);
+  expect(receivedMessage(db,1,key)).toBe(true);
+});
+
+test('старая очередь Specialist восстанавливает личный маршрут по происхождению текста и фото', async () => {
+  const {db,create} = setup();
+  const s = await create({parentId:1});
+  s.queue.add('поручение',[],false,false,undefined,[],{plainMessage:true,mode:'steer'});
+  s.queue.add('текст',[],false,false,undefined,[],{plainMessage:true,ownerInput:true});
+  s.queue.add('фото',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],{plainMessage:true});
+  db.run("UPDATE pending_messages SET images=json_remove(images,'$.ownerRoute','$.ownerPriority')");
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  for (const [i,text] of ['текст','фото','поручение'].entries()) {
+    const call = restored.calls[i];
+    expect(call.text).toBe(text);
+    call.start();
+    call.answer('ответ '+text);
+    await tick();
+  }
+  expect(restored.calls.map(c=>c.text)).toEqual(['текст','фото','поручение',expect.stringContaining('] ответ поручение')]);
+});
+
+test('старый active_turns без отдельного маршрута личного чата не разрешает отчёт Secretary', async()=>{
+  const {db,create,calls}=setup();
+  const s=await create({parentId:1});
+  s.send('личная просьба',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  db.run('UPDATE active_turns SET delegated=0 WHERE session_id=?',[s.id]);
+  const restored=setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('личный ответ');
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.sessions.chatHistory(s.id,20).at(-1)).toMatchObject({text:'личный ответ'});
+});
+
+test('явный маршрут поручения Secretary сохраняет отчёт Specialist после рестарта', async()=>{
+  const {db,sessions,create,calls}=setup();
+  const s=await create({parentId:1});
+  sessions.sendToSpecialist(s.id,'поручение',{delegated:true});
+  calls[0].start();
+  const restored=setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('итог');
+  await tick();
+  expect(restored.calls[1].text).toContain('] итог');
+});
+
+for (const parentId of [1,null]) test('личный steer и поручение возобновляют только свой контекст после рестарта, parent='+parentId,async()=>{
+  const {db,sessions,create,calls}=setup();
+  const s=await create({parentId});
+  const owner=(target:Session,text:string)=>target.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  owner(s,'PRIVATE-A');
+  calls[0].start();
+  const received:string[]=[];
+  calls[0].options.onSteer!(async(text,dispatch)=>{dispatch();received.push(text);return 'accepted';});
+  sessions.sendToSpecialist(s.id,'TASK-A',{delegated:true});
+  owner(s,'PRIVATE-B');
+  await tick();
+  expect(received).toEqual(['PRIVATE-B']);
+  calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  expect(calls[1].text).toBe('TASK-A');
+  expect(calls[1].options.resumeId).toBeNull();
+  calls[1].start();
+  calls[0].options.onEvent({type:'result',result:'LATE-PRIVATE'});
+  calls[1].answer('TASK-RESULT');
+  await tick();
+  expect(calls[2].text).toContain('] TASK-RESULT');
+  calls[2].start();
+  calls[2].answer('NO_REPLY');
+  await tick();
+  const next=setup(Database.deserialize(db.serialize()));
+  const restored=next.sessions.get(s.id);
+  owner(restored,'PRIVATE-C');
+  expect(next.calls[0].options.resumeId).toBe('thread-1');
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-END');
+  await tick();
+  next.sessions.sendToSpecialist(s.id,'TASK-B',{delegated:true});
+  expect(next.calls[1].options.resumeId).toBe('thread-2');
+  expect(next.calls[1].text).toBe('TASK-B');
+  expect(next.sessions.chatHistory(1,30).filter(m=>m.kind==='report').map(m=>m.text)).toEqual(['TASK-RESULT']);
+});
+
+test('OpenCode после рестарта получает только историю текущего поручения',async()=>{
+  const {db,sessions,create,calls}=setup();
+  const s=await create({parentId:1,harness:'opencode'});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  sessions.sendToSpecialist(s.id,'TASK-INPUT',{delegated:true});
+  calls[1].start();
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.resumePending();
+  expect(next.calls[0].text).toContain('TASK-INPUT');
+  expect(next.calls[0].text).not.toContain('PRIVATE');
+});
+
+test('устаревший checkpoint Worker без адресата не передаёт ответ родителю',async()=>{
+  const {db,create,calls}=setup();
+  const parent=await create();
+  const s=await create({parentId:parent.id});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  db.run('UPDATE active_turns SET delegated=0,explicit_parent=0 WHERE session_id=?',[s.id]);
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.resumePending();
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-ANSWER');
+  await tick();
+  expect(next.calls).toHaveLength(1);
+});
+
+test('новое поручение Worker не возобновляет старый контекст без маршрута', async()=>{
+  const {db,create}=setup();
+  const parent=await create();
+  const worker=await create({parentId:parent.id});
+  db.run("UPDATE sessions SET harness_session_id='unclassified' WHERE id=?",[worker.id]);
+  worker.emit({type:'user',message:{role:'user',content:'PRIVATE-LEGACY'}});
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.get(worker.id).sendLegacy('TASK-NEW');
+  expect(next.calls[0].options.resumeId).toBeNull();
+  expect(next.calls[0].text).toBe('TASK-NEW');
+});
+
+test('сжатие личного контекста и поздний файл не попадают в сырой отчёт',async()=>{
+  const {create,calls}=setup();
+  const s=await create({parentId:1});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const origin=s.personalChat;
+  calls[0].answer('PRIVATE-END');
+  await tick();
+  s.showFiles([], 'PRIVATE-FILE',origin);
+  const compact=s.compact();
+  calls[1].start();
+  calls[1].options.onEvent({type:'system',subtype:'compact_boundary',text:'PRIVATE-COMPACT'});
+  calls[1].end(true);
+  await compact;
+  expect(JSON.stringify(s.events())).toContain('PRIVATE-COMPACT');
+  expect(JSON.stringify(s.eventsForMcp(100,0))).not.toContain('PRIVATE');
+});
+
 test('Android v4: чужая вкладка, повтор сообщения, старое согласие и steer не дают доступа', async () => {
   const {sessions,calls,db} = setup();
   const main = sessions.get(1);
@@ -4373,6 +4800,143 @@ test('Android v4: чужая вкладка, повтор сообщения, с
   calls[2].answer('Готово');
   await tick();
   db.close();
+});
+
+for (const urgent of [true,false]) test('#585 старый immediate без признаков происхождения остаётся личным, urgent='+urgent,async()=>{
+  const {db,create}=setup();
+  const s=await create({parentId:1});
+  db.run('INSERT INTO pending_messages(session_id,urgent,text,images,launch_failures) VALUES (?,?,?,?,0)',
+    [s.id,Number(urgent),'PRIVATE',JSON.stringify({images:[],files:[],plainMessage:true})]);
+  const next=setup(db);
+  next.sessions.resumePending();
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  expect(next.calls).toHaveLength(1);
+  expect(next.sessions.chatHistory(s.id,10,false)).toEqual([]);
+});
+
+test('#585 личное поручение через группу возвращается к владельцу после рестарта', async()=>{
+  const {db,create,sessions,calls}=setup();
+  const specialist=await create({parentId:1});
+  const lead=await create({parentId:specialist.id,groupLead:true});
+  const worker=await create({parentId:lead.id});
+  const send=(caller:number,id:number,message:string)=>dispatcherFor(sessions,caller,{},{reauthorize(){}})
+    .execute('send',{id,message,mode:'follow_up',clientMessageId:crypto.randomUUID()});
+  specialist.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  await send(specialist.id,lead.id,'PRIVATE-LEAD');
+  calls[1].start();
+  await send(lead.id,worker.id,'PRIVATE-WORKER');
+  calls[2].start();
+  calls[0].answer('NO_REPLY');
+  calls[1].answer('NO_REPLY');
+  await tick();
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.resumePending();
+  const resumed=next.calls[0];
+  expect(resumed.options.resumeId).toBe('thread-3');
+  resumed.start();
+  resumed.answer('PRIVATE-WORKER-RESULT');
+  await tick();
+  expect(next.calls[1].text).toContain('] PRIVATE-WORKER-RESULT');
+  next.calls[1].start();
+  next.calls[1].answer('PRIVATE-LEAD-RESULT');
+  await tick();
+  expect(next.calls[2].text).toContain('] PRIVATE-LEAD-RESULT');
+  expect(next.calls[2].options.resumeId).toBe('thread-1');
+  next.calls[2].start();
+  next.calls[2].answer('PRIVATE-RESULT');
+  await tick();
+  expect(next.calls).toHaveLength(3);
+  for(const s of [specialist,lead,worker]) expect(next.sessions.chatHistory(s.id,30,false)).toEqual([]);
+});
+
+test('#585 личный отчёт не попадает через steer в поручение Secretary, Worker не переиспользует личный поток',async()=>{
+  const {create,sessions,calls}=setup();
+  const s=await create({parentId:1});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const mcp=dispatcherFor(sessions,s.id,{},{reauthorize(){}});
+  const worker=await mcp.execute('send',{name:'worker',message:'PRIVATE-WORK'}) as {id:number};
+  calls[1].start();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.sendToSpecialist(s.id,'TASK',{delegated:true});
+  calls[2].start();
+  const steered:string[]=[];
+  calls[2].options.onSteer!(async(text,dispatch)=>{dispatch();steered.push(text);return 'accepted';});
+  calls[1].answer('PRIVATE-WORK-RESULT');
+  await tick();
+  expect(steered).toEqual([]);
+  for (const raw of [false,true]) expect(JSON.stringify(await mcp.execute('read',{id:worker.id,raw}))).not.toContain('PRIVATE');
+  await mcp.execute('send',{id:worker.id,message:'TASK-WORK'});
+  expect(calls[3].options.resumeId).toBeNull();
+  expect(calls[3].text).toBe('TASK-WORK');
+  calls[3].start();
+  calls[3].answer('TASK-WORK-RESULT');
+  await tick();
+  expect(steered.join('')).not.toContain('PRIVATE');
+  calls[2].answer('TASK-RESULT');
+  await tick();
+  const personal=calls.find(c=>c.text.includes('] PRIVATE-WORK-RESULT'))!;
+  expect(personal.options.resumeId).toBe('thread-1');
+  expect(personal.text).not.toContain('TASK');
+  personal.start();
+  for (const raw of [false,true]) {
+    const history=JSON.stringify(await mcp.execute('read',{id:worker.id,raw}));
+    expect(history).toContain('PRIVATE-WORK-RESULT');
+    expect(history).not.toContain('TASK');
+  }
+  personal.answer('PRIVATE-RESULT');
+  await tick();
+  expect(calls.filter(c=>c.text.includes('] TASK-RESULT'))).toHaveLength(1);
+  expect(calls.some(c=>c.text.includes('] PRIVATE-RESULT'))).toBe(false);
+});
+
+test('#585 личный отчёт переживает рестарт outbox и очереди',async()=>{
+  const {db,create,sessions,calls}=setup();
+  const s=await create({parentId:1});
+  const w=await create({parentId:s.id});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  await dispatcherFor(sessions,s.id,{},{reauthorize(){}}).execute('send',{id:w.id,message:'PRIVATE-WORK'});
+  calls[1].start();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  calls[1].options.onEvent({type:'result',result:'PRIVATE-WORK-RESULT'});
+  const restored=setup(Database.deserialize(db.serialize()));
+  expect(restored.sessions.get(s.id).queue.length).toBe(1);
+  const next=setup(Database.deserialize(restored.db.serialize()));
+  next.sessions.resumePending();
+  expect(next.calls[0].text).toContain('] PRIVATE-WORK-RESULT');
+  expect(next.calls[0].options.resumeId).toBe('thread-1');
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  expect(next.calls).toHaveLength(1);
+});
+
+test('#585 неразмеченные история, очередь и отчёт до миграции не дают права на пересылку',async()=>{
+  const {db,create}=setup();
+  const s=await create({parentId:1});
+  const w=await create({parentId:s.id});
+  s.emit({type:'user',message:{role:'user',content:'UNKNOWN'}});
+  db.run("INSERT INTO pending_messages(session_id,urgent,text,images,launch_failures) VALUES (?,1,'OLD','[]',0)",[s.id]);
+  db.run("INSERT INTO pending_reports(id,child_id,parent_id,text) VALUES ('old',?,?,?)",[w.id,s.id,'OLD-REPORT']);
+  const next=setup(db);
+  next.sessions.resumePending();
+  for(const [index,text] of ['OLD','OLD-REPORT'].entries()){
+    const call=next.calls[index];
+    expect(call.text).toBe(text);
+    call.start();
+    call.answer('PRIVATE-RESULT');
+    await tick();
+  }
+  expect(next.calls).toHaveLength(2);
+  expect(next.sessions.chatHistory(s.id,30,false)).toEqual([]);
+  expect(next.sessions.get(s.id).eventsForMcp(30,0)).toEqual([]);
+  expect(next.sessions.chatHistory(s.id,30).some(m=>m.text==='UNKNOWN')).toBe(true);
 });
 
 for (const stage of ['waiting','dispatched','accepted'] as const) test('стоп ответа сохраняет A и отдельный B · '+stage,async()=>{
@@ -5200,5 +5764,161 @@ test('Сверка поручения при передаче А → Б → В �
   expect(db.query('SELECT task,owner FROM assignment_watch').values()).toEqual([[step,c.id]]);
   calls[3].answer('NO_REPLY');
   calls[4].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения при передаче через steer не обходит отмену в занятом Specialist',async()=>{
+  const {db,sessions,calls,step,create}=await delegatedWatch();
+  const next=await create({harness:'codex'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  calls[1].answer('Нужна проверка');
+  await tick();
+  calls[2].start();
+  sessions.sendToSpecialist(next.id,'Другая работа',{delegated:true});
+  await tick();
+  calls[3].start();
+  const steered:string[]=[];
+  calls[3].options.onSteer!(async(text,dispatch)=>{dispatch();steered.push(text);return 'accepted'});
+  sessions.sendToSpecialist(next.id,'Защищённое продолжение',{delegated:true,parent:sessions.get(1).requestSource,mode:'steer',clientMessageId:crypto.randomUUID()});
+  assignmentDecision(db,'Отменить поручение №'+step);
+  await tick();
+  calls[3].answer('NO_REPLY');
+  calls[2].answer('NO_REPLY');
+  await tick();
+  expect(steered).toEqual([]);
+  expect(calls).toHaveLength(4);
+});
+
+for (const cancel of [true,false]) test('Сверка поручения А приходит во время запроса Б отдельным ходом, отмена '+cancel, async()=>{
+  const {db,sessions,calls,worker,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  const secretary=sessions.get(1);
+  secretary.send('Запрос Б',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  calls[2].start();
+  const sourceB=secretary.requestSource;
+  const steered:string[]=[];
+  calls[2].options.onSteer!(async(text,dispatch)=>{dispatch();steered.push(text);return 'accepted'});
+  calls[1].answer('Проверка А');
+  await tick();
+  expect(steered).toEqual([]);
+  expect(secretary.requestSource).toBe(sourceB);
+  if (cancel) assignmentDecision(db,'Отменить поручение №'+step);
+  calls[2].answer('NO_REPLY');
+  await tick();
+  if (!cancel) {
+    expect(calls[3].text).toContain('Проверка А');
+    calls[3].start();
+    expect(calls[3].options.onSteer).toBeUndefined();
+    const parent=secretary.requestSource;
+    expect(db.query('SELECT p.parent=w.step FROM request_steps p JOIN assignment_watch w ON w.task=? WHERE p.id=? AND p.kind=\'report\'').values(step,parent!)).toEqual([[1]]);
+    sessions.sendToSpecialist(worker.id,'Продолжи А',{delegated:true,parent});
+    await tick();
+    calls[4].start();
+    expect(db.query('SELECT task,step FROM assignment_watch').values()).toEqual([[step,worker.acceptedItem!.id]]);
+    calls[4].answer('NO_REPLY');
+    calls[3].answer('NO_REPLY');
+    await tick();
+  }
+  expect(calls).toHaveLength(cancel ? 3 : 5);
+});
+
+async function legacyReport() {
+  const env=await delegatedWatch();
+  const {db,sessions,calls,step}=env;
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const report=crypto.randomUUID();
+  db.run('UPDATE request_steps SET report=? WHERE id=?',[report,step]);
+  const item=sessions.get(1).queue.add('Отчёт А',[],false,false,undefined,[],{origin:{kind:'report',report},mode:'steer'});
+  db.run("UPDATE pending_messages SET images=json_remove(images,'$.assignmentTask','$.isolated') WHERE id=?",[item.id]);
+  return {...env,item};
+}
+
+for (const cancel of [true,false]) test('Старый отчёт привязывается к поручению до восстановления очереди, отмена '+cancel, async()=>{
+  const {db,step,item}=await legacyReport();
+  if (cancel) assignmentDecision(db,'Отменить поручение №'+step);
+  const restored=setup(db);
+  const saved=db.query("SELECT json_extract(images,'$.assignmentTask'),json_extract(images,'$.isolated') FROM pending_messages WHERE id=?").values(item.id);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(cancel ? 0 : 1);
+  if (!cancel) {
+    const call=restored.calls[0];
+    expect(call.options.onSteer).toBeUndefined();
+    call.start();
+    expect(restored.sessions.get(1).requestSource).toBe(item.id);
+    call.answer('NO_REPLY');
+    await tick();
+  }
+  expect(saved).toEqual([[step,1]]);
+  expect(pending(db)).toBe(0);
+});
+
+test('Старый отчёт при старте откладывает только своё просроченное продолжение',async()=>{
+  const {db,sessions,step,worker,create}=await legacyReport();
+  const other=await create();
+  const due=Date.now()-1000;
+  const at=new Date(due).toISOString();
+  sessions.schedules.add(worker.id,'Продолжение А',undefined,at,due-1,ReportRoute.Secretary,step);
+  sessions.schedules.add(other.id,'Независимое Б',undefined,at,due-1);
+
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  restored.sessions.schedules.tick();
+  await tick();
+  expect(restored.calls).toHaveLength(2);
+  expect(restored.sessions.schedules.list([worker.id,other.id])).toMatchObject([{text:'Продолжение А',next_run:due}]);
+  for (const text of ['Независимое Б','Отчёт А']) {
+    const call=restored.calls.find(c=>c.text.includes(text))!;
+    call.start();
+    call.answer('NO_REPLY');
+    await tick();
+  }
+  restored.sessions.schedules.tick();
+  restored.sessions.schedules.tick();
+  await tick();
+  expect(restored.calls).toHaveLength(3);
+  expect(restored.calls[2].text).toContain('Продолжение А');
+  restored.calls[2].start();
+  restored.calls[2].answer('NO_REPLY');
+  await tick();
+  expect(restored.sessions.schedules.list([worker.id,other.id])).toHaveLength(0);
+});
+
+for (const removed of [false,true]) test('Старый отчёт после Stop не запускается и сохраняет квитанцию, удаление '+removed,async()=>{
+  const {db,sessions,worker,item}=await legacyReport();
+  worker.stop();
+  if (removed) sessions.delete(worker.id);
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+  expect(db.query(`SELECT r.state,json_extract(e.json,'$.type') FROM request_steps r
+    JOIN events e ON e.rowid=r.input WHERE r.id=?`).values(item.id)).toEqual([['cancelled','cancelled']]);
+  expect(pending(db)).toBe(0);
+});
+
+test('Старый отчёт без контроля поручения сохраняет штатную доставку',async()=>{
+  const {db,step}=await legacyReport();
+  db.run('DELETE FROM assignment_watch WHERE task=?',[step]);
+  db.run('DELETE FROM assignment_retired WHERE step=?',[step]);
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const call=restored.calls[0];
+  expect(call.text).toContain('Отчёт А');
+  expect(call.options.onSteer).toBeFunction();
+  call.start();
+  call.answer('NO_REPLY');
   await tick();
 });

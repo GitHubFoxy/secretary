@@ -141,9 +141,9 @@
 {:else if screen === 'skills'}
   <SkillsScreen {agent} {connected} {request} onprocedures={() => (screen = 'procedures')} onback={() => (screen = 'main')} />
 {:else if screen === 'procedures'}
-  <FactsScreen procedures {request} bind:dirty onback={() => (screen = 'skills')} />
+  <FactsScreen {connected} procedures {request} bind:dirty onback={() => (screen = 'skills')} />
 {:else if screen === 'memory'}
-  <FactsScreen {request} bind:dirty onback={() => (screen = 'main')} />
+  <FactsScreen {connected} {request} bind:dirty onback={() => (screen = 'main')} />
 {:else if screen === 'model' && secretary}
   <SpecialistModel value={specialistModel} {secretary} onsave={saveSpecialistModel} onback={() => (screen = 'main')} />
 {:else}

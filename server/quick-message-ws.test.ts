@@ -206,3 +206,29 @@ test('ownerMemoryPreview · явный выбор текста, сверка с�
     expect((await card('Забудь цвет: синий')).value).toBe('Забудь цвет: синий');
   } finally {await app.stop();}
 },20000);
+
+test('Память · возврат карточки после разрыва, отказ и однократное подтверждение',async()=>{
+  const app=await startApp();
+  try {
+    let owner=await app.connect();
+    async function ask(type:string,fields:object) {
+      const requestId=crypto.randomUUID();
+      owner.send({type,requestId,...fields});
+      return owner.next(m=>m.requestId===requestId);
+    }
+    const text='Запомни: тестовый формат — ромб. Остальное не сохраняй';
+    for (const confirm of [false,true]) {
+      owner.send({type:'send',id:1,text,clientMessageId:crypto.randomUUID()});
+      const card=await owner.next(m=>m.type==='ownerMemory');
+      expect(card.value).toBe('тестовый формат — ромб');
+      const token=card.token;
+      owner.socket.close();
+      owner=await app.connect();
+      expect((await ask('memoryRestore',{token})).card).toMatchObject({token,value:card.value});
+      expect((await ask('memoryDecision',{token,confirm})).message).toContain(confirm?'Запомнил':'отменено');
+      expect((await ask('memoryDecision',{token,confirm:true})).type).toBe('error');
+    }
+    owner.send({type:'send',id:1,text,clientMessageId:crypto.randomUUID()});
+    expect((await owner.next(m=>m.type==='ownerMemory')).message).toContain('уже есть');
+  } finally {await app.stop();}
+},20000);

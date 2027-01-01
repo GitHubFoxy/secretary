@@ -15,7 +15,7 @@ import { Sessions } from './sessions';
 
 type Call = { fail(error: Error): void; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], cameraFrame?: (owner:(message:object)=>void)=>Promise<string>, database = ':memory:') {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], cameraFrame?: (owner:(message:object)=>void)=>Promise<string>, database = ':memory:', listModels?: NonNullable<Parameters<typeof serveMcp>[1]>['listModels']) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
     fail: reject,
@@ -42,10 +42,10 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     root,
     previewBase,
     onAppsChanged,
-    listModels: async harness => {
+    listModels: listModels ?? (async harness => {
       if (harness === 'codex') throw new Error('codex not installed');
       return [{ id: 'opus', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }];
-    },
+    }),
   });
   const rpc = async (callerId: number, method: string, params: unknown = {}) => {
     const res = await fetch(`${server.url}mcp/${callerId}`, {
@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read', 'memory_propose']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -210,6 +210,10 @@ test('send_file показывает копию файла в чате того,
     expect((await env.callTool(1, 'send_file', { path: join(root, 'нет.png') })).isError).toBe(true);
 
     const { id } = (await env.callTool(1, 'send', { name: 'S', folder: root, message: 'go' })).data;
+    await writeFile(join(root, 'таблица.CsV'), 'a,b');
+    for (const caller of [1, id]) {
+      expect((await env.callTool(caller, 'send_file', { path: join(root, 'таблица.CsV') })).isError).toBe(true);
+    }
     expect((await env.callTool(id, 'send_file', { path: 'кот.png' })).isError).toBe(false);
     expect((env.sessions.chatHistory(id, 1) as any[])[0]).toMatchObject({ kind: 'agent', files: [{ name: 'кот.png' }] });
     expect(env.sessions.chatHistory(1, 5).filter((m: any) => m.files)).toHaveLength(1);
@@ -253,7 +257,9 @@ test('новый Specialist берёт модель из настройки вл
 
   const worker = await env.callTool(created.data.id, 'send', { name: 'Фича', message: 'сделай' });
   expect(env.sessions.get(worker.data.id).info).toMatchObject({ harness: 'codex', model: 'gpt', reasoning: 'high' });
-  expect(env.calls[1].options.systemPrompt).toBeUndefined();
+  expect(env.calls[1].options.systemPrompt).toContain('ingest');
+  expect(env.calls[1].options.systemPrompt).not.toContain('Не пушить без «да».');
+  expect(env.calls[1].options.systemPrompt).not.toContain('Ты — Specialist');
 
   setSpecialistModel(root, null);
   const second = await env.callTool(1, 'send', { name: 'Другой', folder: '/tmp/q', message: 'начни' });
@@ -705,6 +711,7 @@ test('Node выбирается по имени только при создан
   expect(calls).toHaveLength(1);
   expect((await callTool(1, 'list')).data.sessions).toMatchObject([{ id: spec, node_id: 'n1' }]);
   expect((await callTool(1, 'send', { ...task, id: spec, node: 'Linux' })).isError).toBe(true);
+  expect((await callTool(spec,'list')).data.resources).toBeUndefined();
   const tools = (await rpc(spec, 'tools/list')).body.result.tools;
   expect(tools.map((t: any) => t.name)).toEqual(['list', 'send', 'read', 'stop']);
   for (const name of ['request_secret', 'sudo_run', 'send_file', 'apps', 'publish_html', 'schedule_list', 'recall', 'skill_propose', 'hide']) {
@@ -1096,13 +1103,13 @@ test('голосовой ход получает права чата тольк�
   const turn = p.say();
   expect(await names()).toEqual(['call_task']);
   turn.start();
-  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read'));
+  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read' && name !== 'memory_propose'));
   expect((await p.callTool(1, 'list')).isError).toBe(false);
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
   expect(await names()).toEqual(['call_task']);
   const internal = createDispatcher(p.sessions, { listModels: async () => [] });
-  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
+  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read' && name !== 'memory_propose').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
   expect((await internal.execute('list', {})).sessions).toEqual([]);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
@@ -1271,7 +1278,7 @@ test('HTTP и внутренний Secretary используют общие с�
   const d = createDispatcher(p.sessions, { listModels: async () => [] });
   const http = (await p.rpc(1, 'tools/list')).body.result.tools;
   const internal = d.schemas();
-  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments' && t.name !== 'change_model' && t.name !== 'job_start' && t.name !== 'job_read'));
+  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments' && t.name !== 'change_model' && t.name !== 'job_start' && t.name !== 'job_read' && t.name !== 'memory_propose'));
   expect(internal.some(t => t.name === 'auto_skill')).toBe(true);
   await expect(d.execute('skill_propose', {name:'manual',content:'x',reason:'y'})).rejects.toThrow('Неизвестный инструмент');
   expect((await p.callTool(1,'auto_skill',{text:'Сводка выполненных за вчера'})).isError).toBe(true);
@@ -2217,6 +2224,8 @@ test('Worker Groups: две фичи, уточнение, независимое
   };
   const request = {...task('Шапка','Только яркость'), group:true};
   const a = (await send(specialist, request)).id;
+  expect(calls[0].options.systemPrompt).toContain('ответственный за одну фичу');
+  expect(calls[0].options.systemPrompt).toContain('Никогда не отправляй владельцу CSV');
   calls[0].start();
   const b = (await send(specialist, {...task('Очередь','Без дублей'), group:true})).id;
   calls[1].start();
@@ -2536,11 +2545,12 @@ for(const route of ['Chat','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_
 import {LiveTurns} from './live-turns';
 test('Live: позднее ASR не попадает в следующую реплику',async()=>{
   const sockets:any[]=[],sent:any[]=[];
+  let submitted=Promise.withResolvers<void>();
   const live=new LiveTurns(()=>{},'call','stream',new Set(),'gpt-live-1',()=>{
     const ws:any={readyState:1,bufferedAmount:0,send(data:string){ws.first ??= JSON.parse(data);},close(){}};
     sockets.push(ws);
     return ws;
-  },(text,id)=>sent.push([text,id]),()=>{});
+  },(text,id)=>{sent.push([text,id]);submitted.resolve();},()=>{});
   const receive=(socket:any,type:string,delta='')=>socket.onmessage({data:JSON.stringify({type,delta})});
   const ids=[crypto.randomUUID(),crypto.randomUUID()];
   try{
@@ -2557,8 +2567,8 @@ test('Live: позднее ASR не попадает в следующую ре�
       receive(socket,'session.started');
       if(i)receive(sockets[0],'session.input_transcript.delta','лишнее');
       receive(socket,'session.input_transcript.delta',id);
-      const deadline=Date.now()+4000;
-      while(sent.length<=i && Date.now()<deadline)await Bun.sleep(30);
+      await submitted.promise;
+      submitted=Promise.withResolvers<void>();
       expect(sent[i]).toEqual([id,id]);
     }
     expect(sent.length).toBe(2);
@@ -2607,6 +2617,97 @@ test('#234 подтверждённая диктовка в основной ч�
   expect(calls).toHaveLength(0);
   expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
 });
+test('параллельные list возвращают сессии и готовые модели, пока один каталог недоступен', async () => {
+  const catalog = Promise.withResolvers<never[]>();
+  const { server, sessions, callTool } = setup(undefined, undefined, undefined, undefined, [], undefined, ':memory:', async harness =>
+    harness === 'codex' ? catalog.promise : [{ id: harness, supportedReasoningEfforts: [] }]);
+  servers.push(server);
+  const target = await sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null});
+  try {
+    const results = await Promise.all(Array.from({length:8}, () => callTool(1,'list')));
+    for (const {data} of results) {
+      expect(data.sessions.map((s:any) => s.id)).toEqual([target.id]);
+      expect(data.models.claude).toEqual([{id:'claude', reasoning:[]}]);
+      expect(data.models.codex).toBeUndefined();
+    }
+  } finally {
+    catalog.resolve([]);
+  }
+  expect((await callTool(1,'list')).data.models.codex).toEqual([]);
+});
+
+test('Secretary передаёт продолжение в активный ход, независимые поручения ждут', async () => {
+  const {server,calls,callTool,rpc} = setup();
+  servers.push(server);
+  const tools = (await rpc(1,'tools/list')).body.result.tools;
+  const send = tools.find((tool:any) => tool.name === 'send');
+  expect(send.description).toContain('steer');
+  expect(send.description).toContain('follow_up');
+  const {id} = (await callTool(1,'send',creationRequest())).data;
+  calls[0].start();
+  const live:string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    live.push(text);
+    return 'accepted';
+  });
+  const args = {id, message:'уточнение', clientMessageId:crypto.randomUUID()};
+  const first = await callTool(1,'send',args);
+  await flush();
+  expect(live).toEqual(['уточнение']);
+  expect((await callTool(1,'send',args)).data.queueId).toBe(first.data.queueId);
+  expect((await callTool(1,'send',{id,message:'отдельно',mode:'follow_up'})).data.delivery).toBe('queued');
+  expect((await callTool(1,'send',{id,message:'после',immediate:false})).data.status).toBe('queued');
+  await flush();
+  expect(live).toEqual(['уточнение']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+});
+
+test('read, raw и recall поручения не раскрывают личные реплики Specialist',async()=>{
+  const {sessions,calls,callTool,server}=setup();
+  servers.push(server);
+  const s=await sessions.create({folder:'/tmp',parentId:1,harness:'claude',model:'test',reasoning:null});
+  s.emit({type:'user',message:{role:'user',content:'PRIVATELEGACY'}});
+  s.send('PRIVATEINPUT',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  s.showFiles([], 'PRIVATEFILE');
+  calls[0].answer('PRIVATEANSWER');
+  await flush();
+  sessions.sendToSpecialist(s.id,'TASKMARKER',{delegated:true});
+  calls[1].start();
+  for(const raw of [false,true]) {
+    const read=await callTool(1,'read',{id:s.id,raw,limit:30});
+    expect(JSON.stringify(read.data)).toContain('TASKMARKER');
+    expect(JSON.stringify(read.data)).not.toContain('PRIVATE');
+  }
+  expect((await callTool(s.id,'recall',{query:'PRIVATELEGACY'})).data).toEqual([]);
+  expect((await callTool(s.id,'recall',{query:'PRIVATEINPUT'})).data).toEqual([]);
+  expect((await callTool(s.id,'recall',{query:'PRIVATEANSWER'})).data).toEqual([]);
+  expect(JSON.stringify((await callTool(s.id,'recall',{query:'TASKMARKER'})).data)).toContain('TASKMARKER');
+});
+
+test('preview_html скрывает личный документ в поручении той же Session',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'html-scope-'));
+  try {
+    const {sessions,calls,server}=setup(root);
+    servers.push(server);
+    const s=await sessions.create({folder:root,parentId:1,harness:'claude',model:'test',reasoning:null});
+    const path=join(root,'source.html');
+    await writeFile(path,'<p>PRIVATE</p>');
+    s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    calls[0].start();
+    const {id}=s.previewHtml(root,{action:'create',title:'Private'},path) as {id:string};
+    expect(s.previewHtml(root,{action:'list'})).toHaveLength(1);
+    calls[0].answer('done');
+    await flush();
+    sessions.sendToSpecialist(s.id,'TASK',{delegated:true});
+    calls[1].start();
+    expect(s.previewHtml(root,{action:'list'})).toEqual([]);
+    expect(()=>s.previewHtml(root,{action:'checkout',id})).toThrow('Документ не найден');
+    expect(()=>s.previewHtml(root,{action:'update',id,baseVersion:1},path)).toThrow('Документ не найден');
+  } finally {await rm(root,{recursive:true,force:true});}
+});
+
 
 for (const [protocol,target] of [[2,'rostics_demo'],[3,'ru.kfc.kfc_delivery']] as const) {
 test('Android v' + protocol + ' доступен только в принятом текстовом ходе владельца и не переносится в следующий', async () => {
@@ -3007,6 +3108,35 @@ test('Android v3: ожидание выбора модели отзывает р
   await flush();
 });
 
+for (const protocol of [3,4] as const) test('Android v'+protocol+': диктовка отзывает согласие до ACK steer',async()=>{
+  const {sessions,android,calls,server,db,callTool}=setup();
+  servers.push(server);
+  const {LiveChat}=await import('./live-chat');
+  const main=sessions.get(1);
+  const events:object[]=[];
+  const phone=(event:object)=>events.push(event);
+  const {registration}=android.register(phone,protocol===4?[]:['ru.kfc.kfc_delivery'],protocol,protocol===4)!;
+  main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+    {peer:phone,androidRegistration:registration,steer:true});
+  calls[0].start();
+  const available=async()=> (await callTool(1,'android_action',{action:'capabilities'})).data.available;
+  expect(await available()).toBe(true);
+  const ack=Promise.withResolvers<'accepted'>();
+  const received:string[]=[];
+  calls[0].options.onSteer!(async(text,dispatch)=>{dispatch();received.push(text);return ack.promise;});
+  try {
+    new LiveChat(sessions,db).send('Уточнение','test-dictation',1);
+    expect(events).toEqual([{type:'android_revoke',registration}]);
+    expect(await available()).toBe(false);
+    expect(received).toEqual(['Уточнение']);
+  } finally {
+    ack.resolve('accepted');
+    await flush();
+    calls[0].answer('Готово');
+    await flush();
+  }
+});
+
 test('Android кадры — HTTP MCP возвращает только разрешённый JPEG и одноразовую прокрутку', async () => {
   const {sessions,android,callTool,calls,server,rpc,db} = setup();
   servers.push(server);
@@ -3095,9 +3225,43 @@ for (const mode of [true,false]) test('Кадры меню изолирован�
   expect((await rpc(1,'tools/list')).body.result.tools.length).toBeGreaterThan(1);
 });
 
-test('memory_propose · только текущая явная просьба владельца, без записи и повторов',async()=>{
+test('memory_propose · обрыв WebSocket до вызова инструмента не считается доставкой', async () => {
   const {sessions,server,calls,callTool}=setup();
   servers.push(server);
+  const closed=Promise.withResolvers<void>();
+  const live=Bun.serve({
+    hostname:'127.0.0.1', port:0,
+    fetch(req, socket) { if (!socket.upgrade(req)) return new Response(null,{status:400}); },
+    websocket:{
+      message(ws) {
+        const peer=(message:object)=>{ ws.send(JSON.stringify(message)); };
+        ws.data=peer;
+        sessions.get(1).send('Предложи запись в память',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+        calls[0].start();
+        ws.send('accepted');
+      },
+      close(ws) {
+        sessions.facts.ownerMemory.disconnect(ws.data as (m:object)=>void,'demo');
+        closed.resolve();
+      },
+    },
+  });
+  const client=new WebSocket('ws://127.0.0.1:'+live.port);
+  try {
+    client.onopen=()=>client.send('start');
+    client.onmessage=()=>client.close();
+    await closed.promise;
+    const result=await callTool(1,'memory_propose',{text:'Синтетический факт'});
+    expect(result.isError).toBe(true);
+    expect(result.data).toContain('Карточка не отправлена');
+    expect(sessions.facts.ownerFacts().facts).toHaveLength(0);
+  } finally { client.close(); live.stop(true); calls[0]?.end(true); }
+});
+
+test('memory_propose · только текущая явная просьба владельца, без записи и повторов',async()=>{
+  const {sessions,server,calls,callTool,rpc}=setup();
+  servers.push(server);
+  expect((await rpc(1,'tools/list')).body.result.tools.some((t:any)=>t.name==='memory_propose')).toBe(true);
   const main=sessions.get(1), cards:any[]=[], peer=(m:any)=>cards.push(m);
   const offer=()=>callTool(1,'memory_propose',{text:'Не дублировать отчёты'});
   const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
@@ -3227,3 +3391,46 @@ test('LiveKit Native с Sessions: аудио, один вызов, соглас�
     expect(calls).toHaveLength(1);
   } finally {rt.close(owner);voice.close(owner);}
 });
+
+for (const source of ['exception','adapter','codex','guard']) for (const accepted of [false,true]) {
+  if (source === 'guard' && accepted) continue;
+  test('Worker без повтора: '+source+', accepted='+accepted, async () => {
+    const env = setup();
+    servers.push(env.server);
+    const {callTool,calls,sessions} = env;
+    const resources = (await callTool(1,'list')).data.resources;
+    expect(resources.scope).toBe('host');
+    expect(resources.workers.mode).toBeDefined();
+    const spec = (await callTool(1,'send',{name:'Build',folder:'/tmp',message:'Сборка'})).data.id;
+    calls[0].start();
+    calls[0].end(false);
+    await flush();
+    const worker = (await callTool(spec,'send',{name:'Compile',message:'Скомпилируй'})).data.id;
+    if (accepted) calls[1].start();
+    const code = accepted ? 'ENOMEM' : 'EMFILE';
+    if (source === 'guard') {
+      const { WorkerPressure } = await import('./resources');
+      calls[1].fail(new WorkerPressure('MEMORY_RESERVE'));
+    } else if (source === 'codex') {
+      calls[1].options.onEvent({method:'turn/completed',params:{turn:{status:'failed',error:{code,message:'private path'}}}});
+      calls[1].end(false);
+    } else if (source === 'adapter') {
+      calls[1].options.onEvent({type:'result',is_error:true,error:{code},result:'private path'});
+      calls[1].end(false);
+    } else calls[1].fail(Object.assign(new Error('private path'),{code}));
+    await flush();
+    expect(sessions.get(worker).queue.select('retry').items).toHaveLength(0);
+    expect(calls).toHaveLength(3);
+    const errors = chatPage(env.db,worker).messages.filter(m=>m.kind === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({resourceNotice:true});
+    expect(errors[0].text).toStartWith(accepted ? 'Работа остановилась.' : 'Не удалось начать работу.');
+    expect(calls[2].text).toContain(source === 'guard' ? '128 МиБ' : code);
+    expect(calls[2].text).toContain(accepted ? 'Работа Worker прервана' : 'Worker не запущен');
+    expect(calls[2].text).not.toContain('private path');
+    calls[2].start();
+    calls[2].answer('Компиляция остановлена');
+    await flush();
+    expect(calls[3].text).toContain('Компиляция остановлена');
+  });
+}

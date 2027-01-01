@@ -126,3 +126,17 @@ test('замена закрывающегося сокета отзывает д
   c.connect();
   expect(events).toEqual(['connect','reset','connect']);
 });
+
+test('поздний ACK отправки передаётся один раз, старый таймер не затрагивает новый запрос',async()=>{
+  let socket, timeout, late=0;
+  class Socket { constructor(){socket=this;this.readyState=1;} send(){} close(){} }
+  const connection=createConnection({url:'ws://test',WebSocketImpl:Socket,onOpen(){},onClose(){},onMessage(){},
+    schedule(fn){timeout=fn; return 1;},cancel(){}});
+  connection.connect();
+  const result=connection.request({type:'send',requestId:'old'},30,()=>late++);
+  timeout();
+  await expect(result).rejects.toMatchObject({uncertain:true});
+  for(let i=0;i<2;i++) socket.onmessage({data:JSON.stringify({type:'reply',requestId:'old'})});
+  expect(late).toBe(1);
+  connection.stop();
+});

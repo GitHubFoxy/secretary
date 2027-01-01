@@ -1,5 +1,6 @@
 <script>
-  import { selectRoute, isChat, nativeOnly, supportsRoute, callLabel } from '../call-route.js';
+  import { localModel, isChat } from '../../../server/call-model.js';
+  import { selectRoute, nativeOnly, supportsRoute, callLabel } from '../call-route.js';
   import { ordered, hasRateLimit } from './call-order.js';
   import CallPicker from './CallPicker.svelte';
   import VoicePreview from './VoicePreview.svelte';
@@ -136,7 +137,7 @@
     {#if cascade}
       <p>ASR распознаёт речь, LLM отвечает, выбранный TTS озвучивает разговор и одобренные ответы Secretary.</p>
     {:else if chat}
-      <p>{model === 'secretary-local' ? 'Речь распознаёт Host.' : 'Аудио получает выбранный сервис распознавания.'} Отвечает основной чат Secretary. Озвучивает Piper на Host.</p>
+      <p>{model === localModel ? 'Речь распознаёт Host.' : 'Аудио получает выбранный сервис распознавания.'} Отвечает основной чат Secretary. Озвучивает Piper на Host.</p>
     {:else if engine?.voices.length === 1 && voice === 'default'}
       <p>Live получает аудио и отвечает встроенным голосом. Передача поручений и ответов требует согласия. После новой реплики или закрытия запроса Live поздний ответ останется в чате.</p>
     {:else}

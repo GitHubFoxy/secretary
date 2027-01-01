@@ -1,6 +1,6 @@
 <script>
   import FailureStatus from './components/FailureStatus.svelte';
-  import { retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { withAcceptance, retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -16,7 +16,7 @@
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
-  import { insertVoices, mergeApprovals, receiveMessage, deliveryRows, uniqueMessages } from './history.js';
+  import { createSendOrder, insertVoices, mergeApprovals, receiveMessage, deliveryRows, uniqueMessages } from './history.js';
   import { createHistoryLoader } from './history-loader.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
@@ -109,6 +109,24 @@
 
   let chatOwnerCard;
 
+  function rememberCard(card) {
+    try {
+      if (card?.type === 'ownerMemory' && card.token) sessionStorage.setItem('memory-card:'+historyHost,card.token);
+      else sessionStorage.removeItem('memory-card:'+historyHost);
+    } catch {}
+  }
+  async function restoreCard() {
+    const epoch=connectionEpoch;
+    let token;
+    try { token=sessionStorage.getItem('memory-card:'+historyHost); } catch { return; }
+    if (!token) return;
+    try {
+      const {card}=await connection.request({type:'memoryRestore',token},10000);
+      if (epoch!==connectionEpoch || chatCard || hostChanged) return;
+      if (card?.token===token) chatCard=card;
+      else rememberCard(null);
+    } catch { /* Keep the token for reconnection. */ }
+  }
   function proposeMemory(text) {
     if (!canProposeMemory) return;
     chatCard = null;
@@ -451,7 +469,30 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  // Clean mode belongs to the Secretary chat. Its send positions must outlive
+  // navigation because another message may leave the pending queue while away.
+  let cleanTimeline = createCleanTimeline();
+  let localOrder = 0;
+  let sendOrder = createSendOrder();
+  let restoredChecks = [];
+  let uploadScope, receiptLookup = false, idempotentChat = false;
+  async function lookupReceipt(id, clientMessageId) {
+    if (!receiptLookup) return;
+    const replyHost = historyHost, epoch = connectionEpoch;
+    const result = await connection.request({type:'messageReceipt', replyHost, uploadScope, id, clientMessageId}, 15000);
+    if (replyHost !== historyHost || epoch !== connectionEpoch || !connected) throw new Error('Подключение изменилось');
+    if (result.received && selected === id) historyLoader.sync();
+    return result.received;
+  }
+  const delivery = createDelivery({ready:false, lookup:lookupReceipt,
+    onRestored:items => { restoredChecks = items; },
+    confirmRequest:(id,key) => connection.confirmSend(id,key),
+    recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
+    uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: async (value, timeout, late) => {
+    const reply = await connection.request(value, timeout, late);
+    if (value.type === 'send' && value.id === selected) acknowledgeRequest(value.clientMessageId);
+    return reply;
+  }, fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -551,7 +592,7 @@
       const grant = android.takeMessageRegistration();
       if (!grant) return;
       const id = crypto.randomUUID();
-      const sent = {id, sessionId:selected, text:request, images:[], immediate:false};
+      const sent = {localOrder:++localOrder, id, sessionId:selected, text:request, images:[], immediate:false};
       if (message.trim() === text.trim()) {
         sent.draftId = drafts.take(selected);
         message = '';
@@ -760,6 +801,14 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   // Older Hosts send the machine list immediately before hello.
   let pendingNodes;
+  let acceptedRequest, lastAccepted, acceptanceTimer;
+  $: if (!clean || !connected) acceptedRequest = null;
+  function acknowledgeRequest(id) {
+    if (!clean || !connected || !id || id === lastAccepted) return;
+    lastAccepted = acceptedRequest = id;
+    clearTimeout(acceptanceTimer);
+    acceptanceTimer = setTimeout(() => { acceptedRequest = null; }, 4000);
+  }
   function handleMessage(msg) {
     if (!cacheChat && !connected && msg.type !== 'hello') {
       if (msg.type === 'nodes') pendingNodes = msg;
@@ -771,6 +820,7 @@
         if (activeCall?.callId === msg.callId) memoryCard = msg;
       } else if (current?.secretary && (!activeCall || msg.type === 'ownerShortcut')) {
         chatCard = msg;
+        rememberCard(msg);
       }
       return;
     }
@@ -817,6 +867,13 @@
         lockHost();
         return;
       }
+      if (uploadScope !== undefined && uploadScope !== msg.uploadScope) {
+        lockHost();
+        return;
+      }
+      receiptLookup = msg.receiptLookup === 1;
+      idempotentChat = msg.idempotentChat === 1;
+      uploadScope = msg.uploadScope;
       hostChanged = false;
       const restored = failureDismissals(msg.replyHost, msg.failureProfile);
       if (restored.key !== dismissals.key || historyHost !== msg.replyHost) dismissals = restored;
@@ -824,6 +881,8 @@
       intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
         rejectedApprovals = new Set();
+        cleanTimeline = createCleanTimeline();
+        sendOrder = createSendOrder();
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
@@ -853,6 +912,7 @@
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
+      restoreCard();
       geo.connect(historyHost);
       if (pendingNodes) {
         handleMessage(pendingNodes);
@@ -923,6 +983,7 @@
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
       if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
+      if (clean && m.kind === 'user') acknowledgeRequest(m.clientMessageId);
       if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
@@ -995,9 +1056,9 @@
       message = ''; scheduleDraft(''); drafts.save(selected);
       return;
     }
-    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
+    const sent = {localOrder:++localOrder, id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
+    if (!immediate) sent.mode = 'steer';
     if (!video) {
-      if (!immediate && !attachments.length) sent.mode = 'steer';
       sent.draftId = drafts.take(selected);
       message = '';
       images = [];
@@ -1072,14 +1133,15 @@
         scrollRequest = item.key;
         if (item.images?.length && item.text) item.draftId = drafts.take(item.id);
       }
-      voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
+      voiceMessages = [...voiceMessages, {localOrder:++localOrder, ...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     }
+    const cancelled = () => !voiceMessages.some(v => v.key === item.key);
     let transcript = item.transcript;
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
-      const delivered = await delivery.submit(item.id, item.key, async () => {
+      const delivered = await delivery.submit(item.id, item.key, async cancelledSignal => {
         if (phoneCommand(item.text)) throw Error('Откройте «Управление телефоном» в профиле');
-        const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
+        const signal = AbortSignal.any([AbortSignal.timeout(180000), cancelledSignal, item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
 
         if (!transcript) {
@@ -1101,7 +1163,7 @@
           try {
             return await delivery.prepareAttachments(sent, () => {
               update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
-            });
+            }, cancelled, signal);
           } catch (error) {
             update({images:sent.images});
             throw error;
@@ -1134,7 +1196,7 @@
         if (item.timing) voiceTimings.set(item.key, item.timing);
         update({dispatching:true});
         return true;
-      }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
+      }, {live:!!call, cancelled});
       if (!delivered) return;
       if (call || !optimisticMessages || (!retainCleanSend(item.id, selected, experimentalMode, connected) && (item.id !== selected || confirmed.has(item.key)))) discardVoice(item);
       else update({acknowledged:true});
@@ -1307,6 +1369,11 @@
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
   $: confirmed = clean ? accepted : new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
+  $: restoredHere = connected && !hostChanged ? restoredChecks.filter(item => item.session === selected) : [];
+  $: for (const item of restoredHere) {
+    if (confirmed.has(item.id)) delivery.dismissRestored(item.session,item.id);
+  }
+  $: unconfirmed = restoredHere.filter(item => item.stopped && !confirmed.has(item.id));
   $: for (const item of voiceMessages) {
     if (retainCleanSend(item.id, selected, experimentalMode, connected)) continue;
     if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
@@ -1314,7 +1381,7 @@
   $: for (const item of preparing) {
     if (retainCleanSend(item.sessionId, selected, experimentalMode, connected)) continue;
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
-    else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
+    else if (item.sessionId === selected && confirmed.has(item.id)) delivery.confirm(selected,item.id);
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
@@ -1325,18 +1392,19 @@
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
   $: pendingHere = pending.waiting.length + pendingRows.length;
-  $: cleanTimeline = createCleanTimeline(selected);
   $: local = [
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
   ];
-  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded) : [
+  $: messages = waitingForMode ? [] : clean ? withAcceptance(
+    cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded),
+    acceptedRequest, connected) : sendOrder(selected, [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
     ...pendingRows,
     ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:groupedHistory.some(m => m.live), pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
-  ];
+  ], local, historyLoaded);
   $: retriesToCancel = clean ? cancellableRetries(queue, messages, current?.switchOffer) : [];
   $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
@@ -1400,6 +1468,7 @@
     const reconnect = () => {
       if (document.hidden) return cancelPowerLaunch();
       connection.connect();
+      delivery.wake();
       power?.check();
       updates.check();
     };
@@ -1413,6 +1482,7 @@
     };
     window.addEventListener('beforeunload', protectPending);
     window.addEventListener('online', reconnect);
+    window.addEventListener('focus', delivery.wake);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
     // Blur can fire while Svelte removes the send button. Measure after the DOM update.
@@ -1425,6 +1495,8 @@
     document.addEventListener('focusout', update);
     update();
     return () => {
+      clearTimeout(acceptanceTimer);
+      window.removeEventListener('focus', delivery.wake);
       showError();
       if (power) {
         power.invalidate();
@@ -1483,7 +1555,7 @@
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
-    request={value => connection.request(value)}
+    request={(value, timeout) => connection.request(value, timeout)}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}
@@ -1598,6 +1670,12 @@
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
+    {#if unconfirmed.length}
+      <div class="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-2 text-sm text-amber-200">
+        <p role="status" class="flex-1">После перезагрузки не удалось подтвердить приём {unconfirmed.length === 1 ? 'сообщения' : 'сообщений (' + unconfirmed.length + ')'}. Автоповтора не будет. Проверьте историю.</p>
+        <button class="btn-ghost max-w-32" onclick={() => unconfirmed.forEach(item => delivery.dismissRestored(item.session,item.id))}>Прекратить проверку</button>
+      </div>
+    {/if}
     {#if !clean && connected && historyHost && current?.secretary}
       {#key historyHost}
         <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>
@@ -1645,7 +1723,7 @@
             {#key chatCard}
               <OwnerCard bind:this={chatOwnerCard}
                 onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd, 15000)}
-                close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
+                close={() => { rememberCard(null); chatCard = null; }} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
             {/key}
           {/if}
           <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

@@ -18,48 +18,66 @@
   let content = $state();
   let pinned = $state(true);
   let loading = false;
-  let replyAnchor;
+  let replyAnchor, readingTop;
+  let sentRow;
+  let sendAnchor;
+  const topGap = 12;
   let flight = $state(false);
   let landing = $state(false);
   let frame;
   function cancelFlight() {
-    cancelAnimationFrame(frame);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
     flight = landing = false;
   }
   onDestroy(cancelFlight);
   function releaseAnchor() {
+    readingTop = undefined;
     replyAnchor = null;
+    sendAnchor = null;
     cancelFlight();
   }
   function distance() {
     return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
   }
-  function goDown() {
-    releaseAnchor();
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      scroller.scrollTop = scroller.scrollHeight;
-      syncBottom();
+  function animateScroll(remaining, done) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(remaining()) <= 1) {
+      scroller.scrollTop += remaining();
+      done();
       return;
     }
-    const start = performance.now(), from = scroller.scrollTop;
-    flight = true;
+    let start;
+    let previous = 1;
     function step(now) {
-      const t = Math.min(1, Math.max(0, (now - start) / 420));
-      const end = scroller.scrollHeight - scroller.clientHeight;
-      scroller.scrollTop = from + (end - from) * (1 - (1 - t) ** 3);
-      if (distance() > 1) frame = requestAnimationFrame(step);
-      else {
-        scroller.scrollTop = scroller.scrollHeight;
-        flight = false;
-        landing = true;
-        syncBottom();
+      start ??= now;
+      const left = Math.max(0, 1 - (now - start) / 420);
+      // Доля оставшегося пути сохраняет плавность при изменении высоты строк.
+      scroller.scrollTop += remaining() * (1 - (left / previous) ** 3);
+      if (left === 0) {
+        frame = undefined;
+        done();
+      } else {
+        previous = left;
+        frame = requestAnimationFrame(step);
       }
     }
     frame = requestAnimationFrame(step);
   }
+  function goDown() {
+    releaseAnchor();
+    flight = true;
+    animateScroll(distance, () => {
+      flight = false;
+      landing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      syncBottom();
+    });
+  }
+  function offset(row) {
+    return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - topGap;
+  }
   function alignReply() {
     if (!replyAnchor?.isConnected) return;
-    scroller.scrollTop += replyAnchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+    scroller.scrollTop += offset(replyAnchor);
   }
 
   function active() {
@@ -150,7 +168,7 @@
   });
 
   export function readingPosition() {
-    if (pinned) return null;
+    if (pinned && !sendAnchor) return null;
     const top = scroller.getBoundingClientRect().top;
     const anchor = [...content.children].find(el => el.hasAttribute('data-message') && el.getBoundingClientRect().bottom > top);
     return { top:scroller.scrollTop, key:anchor?.dataset.message, offset:anchor?.getBoundingClientRect().top - top };
@@ -165,21 +183,46 @@
   }
 
   function syncBottom() {
-    pinned = distance() <= 1;
+    // Closing the keyboard may clamp scrollTop to a shorter scroll range.
+    // Keep the intended position until it fits again or the reader moves.
+    if (readingTop != null && scroller.scrollHeight - scroller.clientHeight <= readingTop + 32) return;
+    pinned = distance() <= 32;
+    readingTop = pinned || sendAnchor || replyAnchor || flight ? undefined : scroller.scrollTop;
   }
 
+  let availableHeight;
   function layout() {
     if (!scroller || !content) return;
-    content.style.paddingBottom = (bottomInset + 24) + 'px';
+    if (scrollRequest && !sentRow?.isConnected) {
+      sentRow = content.querySelector(`[data-message="${CSS.escape(scrollRequest)}"]`);
+    }
+    // Место под вопросом постепенно занимает ответ. После ручной прокрутки
+    // сохраняем запас, иначе браузер сам сдвинет scrollTop к новому низу.
+    const reserve = sentRow
+      ? scroller.clientHeight - topGap - (content.getBoundingClientRect().bottom - sentRow.getBoundingClientRect().top)
+      : 0;
+    content.style.marginBottom = Math.max(bottomInset + 24, reserve) + 'px';
     if (loading || flight) return;
-    if (replyAnchor?.isConnected) alignReply();
-    else if (!scrollRequest && pinned) scroller.scrollTop = scroller.scrollHeight;
+    const height = scroller.clientHeight - bottomInset;
+    if (readingTop != null && height < availableHeight) scroller.scrollTop = readingTop;
+    availableHeight = height;
+    if (sendAnchor) {
+      if (!sentRow) return;
+      if (sendAnchor === 'waiting') {
+        sendAnchor = 'holding';
+        animateScroll(() => sentRow ? offset(sentRow) : 0, syncBottom);
+      } else if (frame === undefined) scroller.scrollTop += offset(sentRow);
+    } else if (replyAnchor?.isConnected) alignReply();
+    else if (pinned) scroller.scrollTop = scroller.scrollHeight;
     syncBottom();
   }
 
   $effect(() => {
-    // Отправка отменяет прежний переход, даже если вопрос ещё не появился в ленте.
-    if (scrollRequest) releaseAnchor();
+    sentRow = null;
+    if (scrollRequest) {
+      releaseAnchor();
+      sendAnchor = 'waiting';
+    } else sendAnchor = null;
   });
   $effect(() => {
     void messages;
@@ -195,11 +238,16 @@
     await loadOlder();
   }
 
+  function scrollIntent() {
+    releaseAnchor();
+    pinned = false;
+  }
+
   async function loadOlder() {
     if (!connected || !historyHasMore || historyLoading || historyLoadingOlder || loading) return;
     const list = scroller;
     const items = list.querySelectorAll('[data-message]');
-    const atBottom = pinned && !scrollRequest;
+    const atBottom = pinned && !sendAnchor;
     loading = true;
     const anchor = [...items].find(item => item.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
     const offset = anchor?.offsetTop;
@@ -208,7 +256,7 @@
       await onloadOlder();
       await tick();
       if (scroller !== list || !list.isConnected) return;
-      if (atBottom && pinned && !scrollRequest) list.scrollTop = list.scrollHeight;
+      if (atBottom && pinned && !sendAnchor) list.scrollTop = list.scrollHeight;
       else if (anchor?.isConnected) list.scrollTop += anchor.offsetTop - offset;
       else list.scrollTop += list.scrollHeight - height;
     } finally {
@@ -234,11 +282,12 @@
 
 <svelte:document onvisibilitychange={refreshFocus} />
 
-<svelte:window onfocus={refreshFocus} onblur={() => foreground = false} onpageshow={refreshFocus} onpagehide={() => foreground = false} onpointerdown={releaseAnchor} onkeydown={e => {
+<svelte:window onfocus={refreshFocus} onblur={() => foreground = false} onpageshow={refreshFocus} onpagehide={() => foreground = false} onkeydown={e => {
+  if (e.target.closest?.('textarea, input, [contenteditable]')) return;
   if (['PageUp','PageDown','ArrowUp','ArrowDown','Home','End',' '].includes(e.key)) releaseAnchor();
 }} />
 
-<div bind:this={scroller} onwheel={releaseAnchor} ontouchmove={releaseAnchor} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
+<div bind:this={scroller} onwheel={scrollIntent} ontouchmove={scrollIntent} onpointerdown={releaseAnchor} onscroll={onscroll} role="log" class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
   <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6">
     {#if historyLoading && !messages.length}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>

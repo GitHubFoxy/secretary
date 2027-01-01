@@ -1,3 +1,4 @@
+import { reportNotice, workerReport } from './worker-notice.js';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
@@ -269,5 +270,46 @@ test('история отличает скрытое продолжение от
   expect(limit).toMatchObject({kind:'error', journalSince:6});
   expect(journalStart(db, 1, 10, undefined)).toBe(limit?.kind === 'error' && limit.journalSince);
   expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
+  db.close();
+});
+
+test('ресурсная остановка в чате сохраняет доставку и объясняет следующий шаг без технических деталей', () => {
+  for (const phase of ['START','RUN']) {
+    for (const code of ['MEMORY_RESERVE','TASK_RESERVE','ISOLATION','OOM','ENOMEM','ENOSPC','EDQUOT','EMFILE','ENFILE']) {
+      const m = chatMessage({type:'error',message:'WORKER_RESOURCE_'+phase+'_'+code,clientMessageIds:['abc']});
+      expect(m).toMatchObject({kind:'error',resourceNotice:true,clientMessageIds:['abc']});
+      if (m?.kind !== 'error') throw Error('missing notice');
+      expect(m.text).toStartWith(phase === 'START' ? 'Не удалось начать работу.' : 'Работа остановилась.');
+      expect(m.text).not.toMatch(/ошибка|worker|[A-Z_0-9]|ядро|лимит/i);
+      expect(m.text).toContain('Можно');
+      const report = workerReport(code,phase === 'RUN');
+      expect(reportNotice(report)).toBe(m.text);
+      expect(reportNotice(report+' другое сообщение')).toBeUndefined();
+    }
+  }
+  const ordinary = chatMessage({type:'error',message:'WORKER_RESOURCE_RUN_ENOMEM private'});
+  expect(ordinary).not.toHaveProperty('resourceNotice');
+  expect(JSON.stringify(ordinary)).not.toContain('private');
+});
+
+test('устаревшая неопределённость сверяется за пределами страницы и только в своём чате', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE events(session_id INTEGER,json TEXT,time TEXT)');
+  db.run('CREATE TABLE message_receipts(session_id INTEGER,id TEXT,pending_id INTEGER,digest TEXT)');
+  const add=(id:number,event:object)=>db.run('INSERT INTO events VALUES(?,?,?)',[id,JSON.stringify(event),'']);
+  const clientMessageId=crypto.randomUUID();
+  const uncertain={type:'delivery_uncertain',clientMessageId,text:'пример',queueId:1};
+  const accepted={type:'user',clientMessageId,message:{content:'пример'},queueId:1};
+  add(1,uncertain);
+  add(2,accepted);
+  db.run("INSERT INTO message_receipts VALUES(1,?,1,'test')",[clientMessageId]);
+  expect(chatPage(db,1).messages[0]).toMatchObject({kind:'uncertain',hostReceived:true});
+  for(let i=0;i<24;i++) add(1,{type:'owner_reply',text:'ответ'});
+  add(1,accepted);
+  expect(chatPage(db,1,2).messages).toHaveLength(0);
+  expect(chatPage(db,1,undefined,undefined,false,[1,2]).deliveryUpdates).toEqual([{clientMessageId,cursor:1,superseded:true}]);
+  add(1,{type:'delivery_uncertain',text:'пример'});
+  expect(chatPage(db,1).messages.at(-1)).toMatchObject({kind:'uncertain'});
+  expect(db.query('SELECT count(*) n FROM events').get()).toEqual({n:28});
   db.close();
 });

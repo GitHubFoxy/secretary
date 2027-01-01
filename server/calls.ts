@@ -2,7 +2,7 @@ import { receivedQueueId } from './message-receipts';
 import { hasCallTurns } from './chat';
 import type { Database } from 'bun:sqlite';
 import { writeEvent } from './database';
-import { SECRETARY_ID } from './session';
+import { SECRETARY_ID } from './session-id';
 
 type Socket = (message: object) => void;
 type Command = {id: unknown; callId: unknown};

@@ -2,7 +2,8 @@ import {CallHandoff} from './call-handoff';
 import {memoryRequest} from './owner-memory';
 import {ownerShortcut} from './owner-shortcuts';
 import {LiveTurns} from './live-turns';
-import {conversation,localInput,localModel,type Submit} from './call-conversation';
+import {chatModel,chatProvider,localModel} from './call-model.js';
+import {conversation,localInput,type Submit} from './call-conversation';
 import type {Sessions} from './sessions';
 import {existsSync} from 'node:fs';
 import {secretaryFolder} from './config';
@@ -18,7 +19,7 @@ import { audible, LiveBridge, liveStart, type Decision } from './live-bridge';
 import type { LiveTasks } from './live-tasks';
 import { DIALOGUE_PROMPT, TRANSCRIPTION_PROMPT } from './persona';
 import type { VoiceCalls } from './calls';
-import { SECRETARY_ID } from './session';
+import { SECRETARY_ID } from './session-id';
 
 type Send = (message: object) => void;
 type Call = {id:number; callId:string; streamId:string};
@@ -187,7 +188,7 @@ export class Realtime {
         models.push({id:vercelId(route.model),name:route.model,provider:'vercel',voices:route.live ? ['default'] : voices});
     }
     if(this.sessions && this.reader) {
-      const chat=models.map(item=>({...item,id:'secretary-chat/'+item.id,voices:['default']}));
+      const chat=models.map(item=>({...item,id:chatModel(item.id),voices:['default']}));
       models.push(localInput.catalog().tts[0],...chat);
     }
     return {models};
@@ -198,11 +199,12 @@ export class Realtime {
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
     if (this.active) throw new Error('Realtime уже занят');
-    const chatInput=typeof cmd.model==='string' && cmd.model.startsWith('secretary-chat/');
+    const provider=chatProvider(cmd.model);
+    const chatInput=provider !== undefined;
     const local=cmd.model===localModel;
     const chatMode=local || chatInput;
     if(chatMode && (!this.sessions || !this.reader || cmd.voice!=='default')) throw Error('Голосовой чат с Secretary недоступен');
-    if(chatInput) cmd={...cmd,model:(cmd.model as string).slice('secretary-chat/'.length)};
+    if(chatInput) cmd={...cmd,model:provider};
     let stream: Stream | Cascade | LiveTurns;
     const tools = this.tools?.(send, (value,notice)=>{
       if (stream && this.active === stream)

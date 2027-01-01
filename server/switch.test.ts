@@ -447,3 +447,36 @@ test('незарегистрированный reasoning не обходит п�
   expect(calls).toHaveLength(0);
   worker.stop();
 });
+
+for (const personal of [true,false]) test('#585 временная модель получает историю только своего потока, personal='+personal,async()=>{
+  const {sessions,target,calls,sourceId,settings,quota}=await setup();
+  quota.codex=80;
+  await sessions.saveSwitchSettings(sourceId,{...settings,mode:'auto'},0);
+  const send=(text:string,owner:boolean)=>target.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
+  for(const owner of [true,false]){
+    send(owner?'PRIVATE':'TASK',owner);
+    await tick();
+    const call=calls.at(-1)!;
+    call.options.onSessionId(owner?'private-thread':'task-thread');
+    call.options.onModel!(call.options.model,'high');
+    await call.options.verifySubscription!();
+    call.options.onDispatching();
+    call.options.onAccepted();
+    call.options.onEvent({type:'result',result:owner?'PRIVATE-RESULT':'TASK-RESULT'});
+    call.end(true);
+    await tick();
+  }
+  quota.codex=0;
+  send('NEXT',personal);
+  await tick();
+  const backup=calls[2];
+  expect(backup.options.resumeId).toBeNull();
+  expect(backup.text).toContain(personal?'PRIVATE-RESULT':'TASK-RESULT');
+  expect(backup.text).not.toContain(personal?'TASK':'PRIVATE');
+  backup.options.onModel!(backup.options.model,'high');
+  await backup.options.verifySubscription!();
+  backup.options.onDispatching();
+  backup.options.onAccepted();
+  backup.end(true);
+  await tick();
+});

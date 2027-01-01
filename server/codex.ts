@@ -58,6 +58,10 @@ export async function codexLaunch(options: import('./harness').TurnOptions) {
   return { args, env };
 }
 
+function imageInput(images: import('./images').Image[]) {
+  return images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }));
+}
+
 export const codexTurn: Turn = async (options, text, images) => {
   if (options.interrupt.aborted || options.stop.aborted) return false;
   const { args, env } = await codexLaunch(options);
@@ -75,7 +79,9 @@ export const codexTurn: Turn = async (options, text, images) => {
   }
   let finished = false;
   let steering = false;
+  let hasImages = images.length > 0;
   const pending = new Set<Promise<unknown>>();
+  const lateReplies = new Set<Promise<unknown>>();
   function disableSteer() {
     if (!steering) return;
     steering = false;
@@ -94,7 +100,7 @@ export const codexTurn: Turn = async (options, text, images) => {
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
-      if (images.length) {
+      if (hasImages) {
         message=withoutImageEcho(message);
         if (!message) return;
       }
@@ -186,7 +192,7 @@ export const codexTurn: Turn = async (options, text, images) => {
       await options.verifySubscription();
       if (options.interrupt.aborted || options.stop.aborted) return false;
     }
-    const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
+    const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...imageInput(images)] };
     dispatched = true;
     options.onDispatching();
     await request('turn/start', turn, started => {
@@ -208,14 +214,26 @@ export const codexTurn: Turn = async (options, text, images) => {
     const active = !finished && !options.interrupt.aborted && !options.stop.aborted;
     if (options.onSteer && active && typeof turnId === 'string' && turnId) {
       steering = true;
-      options.onSteer(async (text, onDispatching) => {
+      options.onSteer(async (text, onDispatching, onLateAcceptance, pictures = []) => {
         if (!steering || options.interrupt.aborted || options.stop.aborted) return 'rejected';
-        const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }] };
+        const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }, ...imageInput(pictures)] };
         onDispatching();
-        const reply = request('turn/steer', params);
+        hasImages ||= pictures.length > 0;
+        let expired = false;
+        const reply = request('turn/steer', params, response => {
+          if (expired && response?.turnId === turnId) onLateAcceptance?.();
+        });
         let timer!: Timer;
         const timeout = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('delivery_uncertain: turn/steer ACK timeout')), harnessTiming.steerDeadlineMs);
+          timer = setTimeout(() => {
+            expired = true;
+            if (onLateAcceptance) {
+              lateReplies.add(reply);
+              const cleanup = () => lateReplies.delete(reply);
+              void reply.then(cleanup, cleanup);
+            }
+            reject(new Error('delivery_uncertain: turn/steer ACK timeout'));
+          }, harnessTiming.steerDeadlineMs);
         });
         const ack = Promise.race([reply, timeout]);
         pending.add(ack);
@@ -233,7 +251,7 @@ export const codexTurn: Turn = async (options, text, images) => {
           clearTimeout(timer);
           pending.delete(ack);
         }
-      });
+      }, true);
     }
     return await result;
   } catch (error) {
@@ -245,6 +263,14 @@ export const codexTurn: Turn = async (options, text, images) => {
     disableSteer();
     // turn/completed can precede the reply. Keep stdout open only until the outstanding ACK deadlines.
     await Promise.allSettled(pending);
+    // A busy server can write turn/completed just before the delayed steer reply.
+    if (lateReplies.size && !options.stop.aborted) {
+      let timer!: Timer;
+      await Promise.race([Promise.allSettled(lateReplies), new Promise(resolve => {
+        timer = setTimeout(resolve, 1000);
+      })]);
+      clearTimeout(timer);
+    }
     await harness.close();
     await done;
   }

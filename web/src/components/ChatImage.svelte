@@ -1,6 +1,6 @@
 <script>
   import ImageViewer from './ImageViewer.svelte';
-  let { src, original, name, album = false, fallback } = $props();
+  let { src, original, name, album = false, fallback, overlay } = $props();
   let failed = $state(false);
   let menu = $state(false);
   let viewing = $state(false);
@@ -42,6 +42,7 @@
     ontouchstart={begin} ontouchmove={cancel} ontouchend={end} ontouchcancel={cancel}>
     <img class={album ? 'aspect-square w-full rounded-lg object-cover' : 'max-h-80 max-w-full rounded-lg'} draggable="false" {src} alt={name || 'Прикреплённое изображение'} onerror={() => failed = true} />
   </button>
+  {#if overlay}<div class="absolute right-1 top-1">{@render overlay()}</div>{/if}
   {#if viewing}
     <ImageViewer src={original || src} alt={title || 'Изображение'} onclose={() => { cancel(); viewing = menu = false; }}
       {context} {begin} {cancel} {end}>

@@ -334,6 +334,8 @@ test('Память · начало и конец без пунктуации, з
     for(const text of ['Запомни не делай так больше','не делай так больше никогда запомни','вот это запомни','Запомни предыдущую реплику','Запомни это навсегда','запомни']){
       expect(api.preview(peer,text)).toMatchObject({clarify:true});
     }
+    api.rememberInput(peer,'Первый факт. Второй факт.');
+    expect(api.preview(peer,'Запомни это')).toMatchObject({clarify:true});
     api.rememberInput(peer,'Мне удобны короткие ответы');
     expect(api.preview(peer,'Это запомни')?.value).toBe('Мне удобны короткие ответы');
     expect(api.preview(peer,'не запускай обновление ночью запомни')?.value).toBe('не запускай обновление ночью');
@@ -438,4 +440,27 @@ test('Навык · после отказа и перезапуска предл
     expect(events()).toHaveLength(1);
     expect(a.sessions.approvals.skills.list()).toEqual([]);
   } finally {a.db.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('Память · восстановление только на исходном устройстве и пока живо предложение',()=>{
+  const a=setup(), api=a.facts.ownerMemory, peer=()=>{}, next=()=>{};
+  try {
+    const {token}=api.selected(peer,'Синтетическая запись');
+    api.disconnect(peer,'first');
+    expect(api.restore(next,'other',token!)).toBeUndefined();
+    expect(api.restore(next,'first',token!)?.value).toBe('Синтетическая запись');
+    expect(api.restore(peer,'first',token!)).toBeUndefined();
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+    api.decide(next,token!,false,markdown);
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally {a.db.close();}
+});
+
+test('Память · содержимое предложения не попадает в журнал инструментов',async()=>{
+  const {MemoryEvents}=await import('./memory-events');
+  const events=new MemoryEvents();
+  const item={type:'mcpToolCall',tool:'memory_propose',arguments:{text:'Синтетическая запись'}};
+  expect(events.filter({params:{item}})).toBeUndefined();
+  expect(JSON.stringify(events.filter({params:{turn:{items:[item]}}}))).not.toContain('Синтетическая запись');
+  expect(events.filter({message:{content:[{type:'tool_use',id:'offer',name:'mcp__secretary__memory_propose',input:item.arguments}]}})).toBeUndefined();
 });
