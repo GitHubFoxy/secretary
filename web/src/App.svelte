@@ -287,6 +287,7 @@
   if (resumed) cached = resumed;
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
+  let desktopNode = false, desktops = [];
   let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
@@ -551,6 +552,8 @@
     onClose: () => {
       cancelPowerLaunch();
       connectionEpoch++;
+      desktopNode = false;
+      desktops = [];
       chatCard = null;
       memoryDraft = null;
       memoryCard = null;
@@ -854,6 +857,7 @@
       frameHost = msg.androidScreenshot === true;
       phoneHost = msg.androidControl === 3;
       phoneAllHost = msg.androidAllApps === true;
+      desktopNode = msg.desktopNode === 1;
       artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);
@@ -962,7 +966,8 @@
       if (!voiceMode && !overlay) showError(speechError);
     }
     if (msg.type === 'nodes') {
-      nodes = msg.nodes;
+      nodes = msg.nodes.filter(node => node.mode !== 'desktop');
+      desktops = msg.nodes.filter(node => node.mode === 'desktop');
       revoked = msg.revoked ?? [];
       nodesReady = true;
     }
@@ -1547,7 +1552,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen {desktopNode} {desktops} initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
