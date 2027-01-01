@@ -1,5 +1,5 @@
 import { cancelledPhotoRetry, receivedQueueId } from './message-receipts';
-import { workerFailureText } from './resources';
+import { resourceNotice } from './worker-notice.js';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
 import { reportPattern } from './report';
@@ -19,7 +19,7 @@ export type ChatMessage =
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
-  | { kind: 'error'; journalSince?: number; text: string; clientMessageIds?: string[] }
+  | { kind: 'error'; resourceNotice?: true; journalSince?: number; text: string; clientMessageIds?: string[] }
   | { kind: 'step'; journalSince?: number; tool: string; calls: Call[]; time?: number }
   | { kind: 'stepResult'; calls: Call[]; time?: number }
   | { kind: 'stepEnd'; since: number }
@@ -155,8 +155,7 @@ export function usageLimitText(resetsAt?: number) {
 export function friendlyErrorMessage(raw: unknown): string {
   const text = raw instanceof Error ? raw.message : String(raw ?? '');
   const clean = text.replace(/^(Error|SQLiteError)\s*:\s*/i, '').trim();
-  const resource = clean.match(/^WORKER_RESOURCE_(START|RUN)_([A-Z_]+)$/);
-  const failure = resource && workerFailureText(resource[2],resource[1] === 'RUN');
+  const failure = resourceNotice(clean);
   if (failure) return failure;
   const lower = clean.toLowerCase();
   if (!clean) return 'Неожиданная ошибка — попробуйте повторить. Если повторяется, загляните в журнал службы на Host.';
@@ -271,7 +270,12 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
     }
     return text || images.length || files.length ? { kind: 'user', ...queued, ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
-  if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
+  if (event?.type === 'error' && event.message) {
+    const notice = resourceNotice(event.message);
+    return { kind:'error', text:notice ?? friendlyErrorMessage(event.message),
+      ...(notice && {resourceNotice:true as const}),
+      ...(event.clientMessageIds && {clientMessageIds:event.clientMessageIds}) };
+  }
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
     if (!event.text && !images.length && !files.length) return null;
     let hostReceived = false, agentReceived = false;

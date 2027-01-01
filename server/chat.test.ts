@@ -1,3 +1,4 @@
+import { reportNotice, workerReport } from './worker-notice.js';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
@@ -272,11 +273,23 @@ test('история отличает скрытое продолжение от
   db.close();
 });
 
-test('ресурсная ошибка Worker не предлагает повтор и не раскрывает произвольный текст', () => {
-  const hint = (code:string) => chatMessage({type:'error',message:'WORKER_RESOURCE_'+(code === 'MEMORY_RESERVE' ? 'START_' : 'RUN_')+code});
-  expect(hint('ENOMEM')).toMatchObject({kind:'error',text:'Работа Worker прервана: не удалось выделить память (ENOMEM). Автоматического повтора не будет.'});
-  expect(hint('MEMORY_RESERVE')).toMatchObject({kind:'error',text:expect.stringContaining('Worker не запущен: для запуска доступно менее 128 МиБ')});
-  expect(JSON.stringify(hint('ENOMEM private'))).not.toContain('private');
+test('ресурсная остановка в чате сохраняет доставку и объясняет следующий шаг без технических деталей', () => {
+  for (const phase of ['START','RUN']) {
+    for (const code of ['MEMORY_RESERVE','TASK_RESERVE','ISOLATION','OOM','ENOMEM','ENOSPC','EDQUOT','EMFILE','ENFILE']) {
+      const m = chatMessage({type:'error',message:'WORKER_RESOURCE_'+phase+'_'+code,clientMessageIds:['abc']});
+      expect(m).toMatchObject({kind:'error',resourceNotice:true,clientMessageIds:['abc']});
+      if (m?.kind !== 'error') throw Error('missing notice');
+      expect(m.text).toStartWith(phase === 'START' ? 'Не удалось начать работу.' : 'Работа остановилась.');
+      expect(m.text).not.toMatch(/ошибка|worker|[A-Z_0-9]|ядро|лимит/i);
+      expect(m.text).toContain('Можно');
+      const report = workerReport(code,phase === 'RUN');
+      expect(reportNotice(report)).toBe(m.text);
+      expect(reportNotice(report+' другое сообщение')).toBeUndefined();
+    }
+  }
+  const ordinary = chatMessage({type:'error',message:'WORKER_RESOURCE_RUN_ENOMEM private'});
+  expect(ordinary).not.toHaveProperty('resourceNotice');
+  expect(JSON.stringify(ordinary)).not.toContain('private');
 });
 
 test('устаревшая неопределённость сверяется за пределами страницы и только в своём чате', () => {

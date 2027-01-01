@@ -3423,7 +3423,8 @@ for (const source of ['exception','adapter','codex','guard']) for (const accepte
     expect(calls).toHaveLength(3);
     const errors = chatPage(env.db,worker).messages.filter(m=>m.kind === 'error');
     expect(errors).toHaveLength(1);
-    expect(errors[0].text).toContain('Автоматического повтора не будет');
+    expect(errors[0]).toMatchObject({resourceNotice:true});
+    expect(errors[0].text).toStartWith(accepted ? 'Работа остановилась.' : 'Не удалось начать работу.');
     expect(calls[2].text).toContain(source === 'guard' ? '128 МиБ' : code);
     expect(calls[2].text).toContain(accepted ? 'Работа Worker прервана' : 'Worker не запущен');
     expect(calls[2].text).not.toContain('private path');

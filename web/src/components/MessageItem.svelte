@@ -1,5 +1,6 @@
 <script>
   import { fileUrl, isHtml, isMarkdown } from '../attachment.js';
+  import { reportNotice } from '../../../server/worker-notice.js';
   import { getContext } from 'svelte';
   import DownloadCard from './DownloadCard.svelte';
   const openArtifact = getContext('openArtifact');
@@ -96,9 +97,14 @@
       <div class="h-px flex-1 bg-neutral-800"></div>
     </div>
   {:else if m.kind === 'report'}
-    <div class="flex justify-start">
-      <Report message={m} session={sessions.find(s => s.id === m.report.id)} {onselect} />
-    </div>
+    {@const notice = reportNotice(m.text)}
+    {#if notice}
+      <div class="max-w-[85%] min-w-0 px-1"><p class="answer whitespace-pre-wrap break-words">{notice}</p></div>
+    {:else}
+      <div class="flex justify-start">
+        <Report message={m} session={sessions.find(s => s.id === m.report.id)} {onselect} />
+      </div>
+    {/if}
     {#if m.sendNow && onsendQueued}
       <button type="button" class="btn-ghost min-h-11 text-xs" disabled={!connected} onclick={() => onsendQueued(m.queueId)}>Отправить сейчас</button>
     {/if}
@@ -136,7 +142,7 @@
       {/if}
     </div>
   {:else if m.kind === 'user' || m.kind === 'cancelled' || m.kind === 'uncertain' || m.kind === 'preparing'}
-    {@const body = m.reportText ?? m.text}
+    {@const body = reportNotice(m.reportText) ?? m.reportText ?? m.text}
     {@const voice = parseVoice(body)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
@@ -232,6 +238,8 @@
     <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
     <div class="max-w-[85%] min-w-0 px-1"><p class="stream-answer whitespace-pre-wrap break-words text-[15px] leading-relaxed">{m.text}</p></div>
+  {:else if m.kind === 'error' && m.resourceNotice}
+    <div class="max-w-[85%] min-w-0 px-1"><p class="answer whitespace-pre-wrap break-words">{m.text}</p></div>
   {:else if m.kind === 'error'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}
