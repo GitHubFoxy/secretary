@@ -13,6 +13,8 @@ export function prepareWatch(db:Database) {
     task INTEGER PRIMARY KEY, step INTEGER UNIQUE NOT NULL, owner INTEGER NOT NULL,
     phase TEXT NOT NULL DEFAULT 'open', checkpoint TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     failures INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)`);
+  // The retired step remains identifiable even if an earlier Specialist is deleted.
+  db.run('CREATE TABLE IF NOT EXISTS assignment_retired(step INTEGER PRIMARY KEY)');
   db.transaction(()=>{
     if (!db.query("SELECT 1 FROM pragma_table_info('assignment_watch') WHERE name='failures'").get()) {
       db.run('ALTER TABLE assignment_watch ADD COLUMN failures INTEGER NOT NULL DEFAULT 0');
@@ -51,11 +53,13 @@ export function prepareWatch(db:Database) {
       END`);
     db.run(`CREATE TRIGGER watch_advance AFTER UPDATE OF step ON assignment_watch
       WHEN OLD.step!=NEW.step BEGIN
+        INSERT OR IGNORE INTO assignment_retired SELECT OLD.step WHERE OLD.step>0;
         UPDATE schedules SET continuation=NEW.step WHERE continuation=OLD.step
           AND NEW.owner=OLD.owner AND EXISTS(SELECT 1 FROM request_steps WHERE id=NEW.step AND kind='resume');
         DELETE FROM schedules WHERE continuation=OLD.step;
       END`);
     db.run(`CREATE TRIGGER watch_close AFTER DELETE ON assignment_watch BEGIN
+      INSERT OR IGNORE INTO assignment_retired SELECT OLD.step WHERE OLD.step>0;
       DELETE FROM schedules WHERE continuation=OLD.step;
     END`);
     db.run(`CREATE TRIGGER watch_stop AFTER UPDATE OF status ON sessions
@@ -68,6 +72,7 @@ export function prepareWatch(db:Database) {
       BEGIN
         UPDATE assignment_watch SET step=-task WHERE owner=${SECRETARY_ID} AND step=OLD.id AND OLD.kind='resume';
         DELETE FROM assignment_watch WHERE root=OLD.id OR step=OLD.id;
+        DELETE FROM assignment_retired WHERE step=OLD.id;
       END`);
     db.run(`CREATE TRIGGER watch_finished AFTER UPDATE OF state ON request_steps
       WHEN NEW.state NOT IN ('accepted','queued') BEGIN
@@ -122,19 +127,13 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
 type Watch={task:number;root:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
 
 export function continuationTask(db:Database,kind:'send'|'resume',parent:number) {
-  const row=db.query<{task:number;step:number;source:number},[string,number,number]>(`
-    WITH RECURSIVE lineage(id,source) AS (
-      SELECT CASE WHEN ?='resume' THEN ? ELSE (
-        SELECT CASE WHEN kind='report' THEN parent WHEN kind='resume' THEN id END
-        FROM request_steps WHERE id=? AND session=${SECRETARY_ID}) END,0
-      UNION ALL
-      SELECT r.parent,CASE WHEN l.source=0 THEN l.id ELSE l.source END
-        FROM lineage l JOIN request_steps r ON r.id=l.id WHERE r.kind='resume'
-    )
-    SELECT w.task,w.step,CASE WHEN l.source=0 THEN l.id ELSE l.source END AS source
-      FROM lineage l JOIN assignment_watch w ON w.step=l.id OR w.task=l.id LIMIT 1`).get(kind,parent,parent);
-  if (!row) return;
-  if (row.step!==row.source || db.query(`SELECT 1 FROM pending_messages
+  const source=kind==='resume' ? parent : db.query<{step:number},[number]>(`
+    SELECT CASE WHEN kind='report' THEN parent WHEN kind='resume' THEN id END AS step
+    FROM request_steps WHERE id=? AND session=${SECRETARY_ID}`).get(parent)?.step;
+  if (!source) return;
+  const row=db.query<{task:number},[number]>('SELECT task FROM assignment_watch WHERE step=?').get(source);
+  if (!row && !db.query('SELECT 1 FROM assignment_retired WHERE step=?').get(source)) return;
+  if (!row || db.query(`SELECT 1 FROM pending_messages
       WHERE json_extract(images,'$.assignmentTask')=? LIMIT 1`).get(row.task))
     throw Error('У поручения уже есть продолжение. Сверьте его состояние перед передачей.');
   return row.task;

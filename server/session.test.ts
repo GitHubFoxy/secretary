@@ -5172,3 +5172,31 @@ test('Сверка поручения не передаёт работу, ког
   calls[2].answer('NO_REPLY');
   await tick();
 });
+
+test('Сверка поручения при передаче А → Б → В отклоняет старый отчёт Б даже после удаления А',async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const b=await create({harness:'codex'});
+  const c=await create({harness:'codex'});
+  calls[0].answer('Этап А');
+  await tick();
+  calls[1].start();
+  const send=(id:number,parent:number)=>sessions.sendToSpecialist(id,'Следующий этап',{delegated:true,parent});
+  send(b.id,sessions.get(1).requestSource!);
+  await tick();
+  calls[2].start();
+  calls[1].answer('NO_REPLY');
+  await tick();
+  calls[2].answer('Этап Б');
+  await tick();
+  calls[3].start();
+  const old=sessions.get(1).requestSource!;
+  send(c.id,old);
+  await tick();
+  calls[4].start();
+  sessions.delete(worker.id);
+  expect(()=>send(b.id,old)).toThrow('уже есть продолжение');
+  expect(db.query('SELECT task,owner FROM assignment_watch').values()).toEqual([[step,c.id]]);
+  calls[3].answer('NO_REPLY');
+  calls[4].answer('NO_REPLY');
+  await tick();
+});
