@@ -16,8 +16,8 @@ test('Host после штатного завершения и потери си
   const ticket=crypto.randomUUID();
   // No real harness, credentials or inherited configuration. Observe the actual queue commit.
   const env={HOME:home,PATH:home,SECRETARY_PORT:'0',SECRETARY_MCP_PORT:'0',SECRETARY_PREVIEW_PORT:'0'};
-  async function boot(expected:number) {
-    const host=Bun.spawn([process.execPath,join(import.meta.dir,'index.ts')],{cwd:home,env,stdout:'pipe',stderr:'inherit'});
+  async function boot(expected:number,server=import.meta.dir) {
+    const host=Bun.spawn([process.execPath,join(server,'index.ts')],{cwd:home,env,stdout:'pipe',stderr:'inherit'});
     try {
       const {value}=await host.stdout.getReader().read();
       const url=new URL(new TextDecoder().decode(value).match(/http:\/\/[^\s]+/)![0]);
@@ -37,7 +37,7 @@ test('Host после штатного завершения и потери си
     db.run("INSERT INTO request_steps(id,session,kind,created,parent) VALUES(101,2,'send',0,100)");
     db.run("UPDATE request_steps SET state='accepted',turn_id=id WHERE id=101");
     db.run("UPDATE assignment_watch SET phase='waiting'");
-    db.run('INSERT INTO update_wait(step,ticket,revision) VALUES(101,?,?)',[ticket,revision]);
+    db.run('INSERT INTO release_wait(step,ticket,revision) VALUES(101,?,?)',[ticket,revision]);
     finishStep(db,101,'silent',undefined,'NO_REPLY');
     await boot(0);
     await boot(0);
@@ -46,6 +46,19 @@ test('Host после штатного завершения и потери си
     expect(wrong.exitCode).not.toBe(0);
     const receipt=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,revision],{cwd:home,env});
     expect(receipt.exitCode).toBe(0);
+    const legacy=join(import.meta.dir,'../legacy-101ac6c8/server');
+    if (existsSync(legacy)) {
+      db.run('CREATE TABLE recent_data(value TEXT)');
+      db.run("INSERT INTO recent_data VALUES('after-install')");
+      await boot(0,legacy);
+      expect(db.query('SELECT count(*) FROM update_wait').values()).toEqual([[0]]);
+      await boot(0);
+      expect(db.query('SELECT verified FROM release_wait').values()).toEqual([[0]]);
+      expect(db.query('SELECT * FROM recent_data').values()).toEqual([['after-install']]);
+      console.log('101ac6c8 rollback: no resume, recent data preserved, fresh verification required');
+      const fresh=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,revision],{cwd:home,env});
+      expect(fresh.exitCode).toBe(0);
+    }
     await boot(1);
     await boot(1);
   } finally { db.close(); rmSync(home,{recursive:true,force:true}); }
@@ -63,7 +76,7 @@ test('Установщик отклоняет другой архив до ос�
     prepareWatch(db);
     const ticket=crypto.randomUUID();
     const hash=new Bun.CryptoHasher('sha256').update('archive').digest('hex');
-    db.run('INSERT INTO update_wait(step,ticket,revision) VALUES(101,?,?)',[ticket,'b'.repeat(64)]);
+    db.run('INSERT INTO release_wait(step,ticket,revision) VALUES(101,?,?)',[ticket,'b'.repeat(64)]);
     symlinkSync('previous',join(root,'current'));
     function stub(name:string,script:string) {
       const file=join(home,name);
@@ -77,18 +90,27 @@ test('Установщик отклоняет другой архив до ос�
     esac`);
     stub('tar',`/bin/mkdir -p "$4/server" "$4/web/dist"
       for f in server/index.ts server/update.ts web/dist/index.html secretary; do : > "$4/$f"; done`);
-    writeFileSync(join(home,'health.ts'),"globalThis.fetch=async()=>Response.json({app:'secretary',ok:true})");
+    writeFileSync(join(home,'health.ts'),`import {Database} from 'bun:sqlite';
+      globalThis.fetch=async()=>{
+        const db=new Database(process.env.HOME+'/.secretary/secretary.sqlite');
+        db.run("CREATE TABLE recent_data AS SELECT 'after-install' AS value");
+        db.close();
+        return Response.json({app:'secretary',ok:true});
+      };`);
     const install=()=>Bun.spawnSync([process.execPath,'--preload',join(home,'health.ts'),join(import.meta.dir,'update.ts'),ticket],
       {cwd:home,env:{HOME:home,PATH:home}});
     const mismatch=install();
     expect(mismatch.exitCode).toBe(1);
     expect(mismatch.stderr.toString()).toContain('не соответствует ожиданию');
     expect(existsSync(join(home,'actions'))).toBe(false);
-    db.run('UPDATE update_wait SET revision=?',[hash]);
+    db.run('UPDATE release_wait SET revision=?',[hash]);
     const rejected=install();
     expect(rejected.exitCode).toBe(1);
     expect(rejected.stderr.toString()).toContain('Нет ожидания');
     expect(readlinkSync(join(root,'current'))).toBe('previous');
+    const current=openDatabase(path);
+    try { expect(current.query('SELECT * FROM recent_data').values()).toEqual([['after-install']]); }
+    finally { current.close(); }
     expect(readFileSync(join(home,'actions'),'utf8')).toBe('stop\nstart\nstop\nstart\n');
   } finally { db.close(); rmSync(home,{recursive:true,force:true}); }
 });

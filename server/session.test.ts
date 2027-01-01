@@ -6150,7 +6150,7 @@ test('Окно обновления: без verified тишина, после п
   await tick();
   expect(db.query('SELECT * FROM active_turns').values()).toHaveLength(0);
   const restored=setup(db);
-  db.run('UPDATE update_wait SET restarted=1');
+  db.run('UPDATE release_wait SET restarted=1');
   const now=Date.now()+3600000;
   reconcileAssignments(restored.sessions,now);
   expect(restored.calls).toHaveLength(0);
@@ -6160,7 +6160,7 @@ test('Окно обновления: без verified тишина, после п
   db.run("CREATE TRIGGER unavailable BEFORE INSERT ON pending_messages BEGIN SELECT RAISE(ABORT,'disk'); END");
   reconcileAssignments(restored.sessions,now);
   db.run('DROP TRIGGER unavailable');
-  expect(db.query('SELECT verified FROM update_wait').values()).toEqual([[1]]);
+  expect(db.query('SELECT verified FROM release_wait').values()).toEqual([[1]]);
   reconcileAssignments(restored.sessions,now+61000);
   reconcileAssignments(restored.sessions,now+61000);
   await tick();
@@ -6173,7 +6173,7 @@ test('Окно обновления: без verified тишина, после п
   call.answer('Проверил следующую задачу');
   await tick();
   expect(restored.calls[1]?.text).toContain('Проверил следующую задачу');
-  expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
+  expect(db.query('SELECT * FROM release_wait').values()).toHaveLength(0);
   restored.calls[1].start();
   restored.calls[1].answer('NO_REPLY');
   await tick();
@@ -6184,12 +6184,12 @@ for (const action of ['Приостановить','Отменить','stop']) t
   const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision}) as {ticket:string};
   calls[0].answer('NO_REPLY');
   await tick();
-  db.run('UPDATE update_wait SET restarted=1');
+  db.run('UPDATE release_wait SET restarted=1');
   verifyUpdate(db,ticket,revision);
   if (action==='stop') worker.stop();
   else assignmentDecision(db,action+' поручение №'+step);
   reconcileAssignments(setup(db).sessions,Date.now()+3600000);
-  expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
+  expect(db.query('SELECT * FROM release_wait').values()).toHaveLength(0);
   expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toHaveLength(0);
 });
 
@@ -6199,7 +6199,7 @@ test('Потерянный ответ assignment_status возвращает т�
   const first=request();
   expect(request()).toEqual(first);
   expect(()=>updateAssignment(sessions,worker.id,{phase:'update',revision:'b'.repeat(40)})).toThrow();
-  expect(db.query('SELECT count(*) FROM update_wait').values()).toEqual([[1]]);
+  expect(db.query('SELECT count(*) FROM release_wait').values()).toEqual([[1]]);
   assignmentDecision(db,'Приостановить поручение №'+step);
   expect(request).toThrow();
   calls[0].answer('NO_REPLY');
@@ -6211,7 +6211,7 @@ test('Рестарт до NO_REPLY: только после verified выпол�
   const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision}) as {ticket:string};
   const restored=setup(db);
   expect(db.query('SELECT state FROM request_steps WHERE id=?').values(step)).toEqual([['unknown']]);
-  db.run('UPDATE update_wait SET restarted=1');
+  db.run('UPDATE release_wait SET restarted=1');
   restored.sessions.resumePending();
   reconcileAssignments(restored.sessions,Date.now()+3600000);
   await tick();
@@ -6247,28 +6247,28 @@ test('Откат после постановки: A → B → A сохраняе
   reconcileAssignments(restored.sessions);
   const queued=db.query("SELECT id FROM request_steps WHERE kind='resume'").values();
   expect(queued).toHaveLength(1);
-  expect(db.query('SELECT revision FROM update_wait').values()).toEqual([[sha]]);
-  db.run('UPDATE update_wait SET revision=?',[revision]);
+  expect(db.query('SELECT revision FROM release_wait').values()).toEqual([[sha]]);
+  db.run('UPDATE release_wait SET revision=?',[revision]);
   const wrong=setup(db);
   wrong.sessions.resumePending();
   reconcileAssignments(wrong.sessions,Date.now()+3600000);
   await tick();
   expect(wrong.calls).toHaveLength(0);
   expect(db.query('SELECT id FROM pending_messages').values()).toEqual(queued);
-  db.run('UPDATE update_wait SET revision=?',[sha]);
+  db.run('UPDATE release_wait SET revision=?',[sha]);
   const back=setup(db);
   back.sessions.resumePending();
   reconcileAssignments(back.sessions);
   await tick();
   expect(back.calls).toHaveLength(0);
-  expect(db.query('SELECT restarted,verified FROM update_wait').values()).toEqual([[1,0]]);
+  expect(db.query('SELECT restarted,verified FROM release_wait').values()).toEqual([[1,0]]);
   verifyUpdate(db,ticket,sha);
   reconcileAssignments(back.sessions);
   reconcileAssignments(back.sessions);
   await tick();
   expect(back.calls).toHaveLength(1);
   back.calls[0].start();
-  expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
+  expect(db.query('SELECT * FROM release_wait').values()).toHaveLength(0);
   expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toEqual(queued);
   back.calls[0].answer('NO_REPLY');
   await tick();
@@ -6283,12 +6283,12 @@ for (const rollback of [true,false]) test('До постановки: '+(rollbac
   setup(db);
   verifyUpdate(db,ticket,sha);
   if (rollback) {
-    db.run('UPDATE update_wait SET revision=?',[revision]);
+    db.run('UPDATE release_wait SET revision=?',[revision]);
     const other=setup(db);
     reconcileAssignments(other.sessions);
     expect(other.calls).toHaveLength(0);
     expect(()=>verifyUpdate(db,ticket,sha)).toThrow();
-    db.run('UPDATE update_wait SET revision=?',[sha]);
+    db.run('UPDATE release_wait SET revision=?',[sha]);
   }
   const back=setup(db);
   reconcileAssignments(back.sessions);

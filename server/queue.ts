@@ -104,7 +104,7 @@ export class MessageQueue {
       // A rollback invalidates the receipt, not the queued ID. In-flight rows
       // still follow the ordinary uncertain-delivery path.
       if (!row.in_flight && saved.updateTicket &&
-          db.query('SELECT 1 FROM update_wait WHERE ticket=? AND verified=0').get(saved.updateTicket))
+          db.query('SELECT 1 FROM release_wait WHERE ticket=? AND verified=0').get(saved.updateTicket))
         this.awaitingVerification.add(row.id);
       if (!row.in_flight && saved.launching) {
         const used = saved.launchCount ?? Math.max(0,row.launch_failures ?? 0) + 1;

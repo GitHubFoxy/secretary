@@ -1,6 +1,6 @@
-import { recordUpdate } from './update-receipt';
+import { recordUpdate, revokeUpdateReceipts } from './update-receipt';
 import { Database } from 'bun:sqlite';
-import { writeFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -35,7 +35,7 @@ try {
   if (ticket) {
     const db=new Database(join(folder,'secretary.sqlite'),{readonly:true});
     try {
-      if (!db.query('SELECT 1 FROM update_wait WHERE ticket=? AND revision=? AND verified=0').get(ticket,hash))
+      if (!db.query('SELECT 1 FROM release_wait WHERE ticket=? AND revision=? AND verified=0').get(ticket,hash))
         throw Error('Загруженный выпуск не соответствует ожиданию');
     } finally { db.close(); }
   }
@@ -75,11 +75,10 @@ try {
     try {
       if (switched) {
         run('systemctl', '--user', 'stop', 'secretary.service');
+        preserveBackup = true;
+        revokeUpdateReceipts();
         switchTo(previous);
-        for (const file of readdirSync(backup)) {
-          for (const suffix of ['', '-wal', '-shm']) rmSync(join(folder, file + suffix), { force: true });
-          copyFileSync(join(backup, file), join(folder, file));
-        }
+        console.log('Резерв сохранён:', backup);
       }
       run('systemctl', '--user', 'start', 'secretary.service');
       console.error('Предыдущая версия восстановлена.');

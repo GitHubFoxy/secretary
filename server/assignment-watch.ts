@@ -31,20 +31,28 @@ export function prepareWatch(db:Database) {
         SELECT task,parent,-task,${SECRETARY_ID},due FROM lost_assignments`);
       db.run('DROP TABLE lost_assignments');
     }
-    db.run(`CREATE TABLE IF NOT EXISTS update_wait(
+    db.run(`CREATE TABLE IF NOT EXISTS release_wait(
       step INTEGER PRIMARY KEY, ticket TEXT UNIQUE NOT NULL,
-      restarted INTEGER NOT NULL DEFAULT 0, verified INTEGER NOT NULL DEFAULT 0)`);
-    if (!db.query("SELECT 1 FROM pragma_table_info('update_wait') WHERE name='revision'").get()) {
-      db.run('ALTER TABLE update_wait ADD COLUMN revision TEXT');
-      // Old holds have no trusted target. Keep the assignment waiting for a decision.
-      db.run('DELETE FROM update_wait');
+      restarted INTEGER NOT NULL DEFAULT 0, verified INTEGER NOT NULL DEFAULT 0,
+      revision TEXT NOT NULL)`);
+    // Old Hosts dispatch on update_wait.verified without checking the running release.
+    // They recreate that table on startup, which also fences a return to this version.
+    if (db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='update_wait'").get()) {
+      db.run('DROP TRIGGER IF EXISTS update_wait_changed');
+      db.run('DROP TRIGGER IF EXISTS update_wait_closed');
+      db.run('UPDATE release_wait SET verified=0,restarted=0');
+      if (!db.query("SELECT 1 FROM pragma_table_info('update_wait') WHERE name='revision'").get())
+        db.run("ALTER TABLE update_wait ADD COLUMN revision TEXT");
+      db.run(`INSERT INTO release_wait(step,ticket,revision)
+        SELECT step,ticket,coalesce(revision,'') FROM update_wait`);
+      db.run('DROP TABLE update_wait');
     }
     observeUpdate(db);
-    db.run(`CREATE TRIGGER IF NOT EXISTS update_wait_changed AFTER UPDATE OF phase,step,owner ON assignment_watch
+    db.run(`CREATE TRIGGER IF NOT EXISTS release_wait_changed AFTER UPDATE OF phase,step,owner ON assignment_watch
       WHEN NEW.phase!='waiting' OR OLD.step!=NEW.step OR OLD.owner!=NEW.owner
-      BEGIN DELETE FROM update_wait WHERE step=OLD.step; END`);
-    db.run(`CREATE TRIGGER IF NOT EXISTS update_wait_closed AFTER DELETE ON assignment_watch
-      BEGIN DELETE FROM update_wait WHERE step=OLD.step; END`);
+      BEGIN DELETE FROM release_wait WHERE step=OLD.step; END`);
+    db.run(`CREATE TRIGGER IF NOT EXISTS release_wait_closed AFTER DELETE ON assignment_watch
+      BEGIN DELETE FROM release_wait WHERE step=OLD.step; END`);
     // Older queues tracked the report parent but lacked the dispatch and rollback guards.
     // A retired or deleted parent fails canDispatch, preserving a cancellation receipt.
     db.run(`UPDATE pending_messages AS m
@@ -73,7 +81,7 @@ export function prepareWatch(db:Database) {
       WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
         UPDATE assignment_watch SET step=NEW.id,
           phase=CASE WHEN phase IN ('retry','review') OR (phase='waiting' AND EXISTS(
-            SELECT 1 FROM update_wait WHERE step=NEW.parent AND verified=1 AND restarted=1))
+            SELECT 1 FROM release_wait WHERE step=NEW.parent AND verified=1 AND restarted=1))
             THEN 'open' ELSE phase END,
           due=unixepoch()*1000+${delays[0]}
         WHERE step=NEW.parent AND owner=NEW.session;
@@ -150,7 +158,7 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
         throw Error('Нужен полный SHA выпуска');
       // The MCP response may have been lost after the hold committed.
       const existing=db.query(`SELECT w.task,w.checkpoint,u.ticket FROM assignment_watch w
-        JOIN update_wait u ON u.step=w.step
+        JOIN release_wait u ON u.step=w.step
         WHERE w.step=? AND w.owner=? AND w.phase='waiting' AND u.revision=?`).get(step,owner,args.revision);
       if (existing) return {...existing,phase};
     }
@@ -161,7 +169,7 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
       RETURNING task,phase,checkpoint`).get(ticket ? 'waiting' : phase,(checkpoint as string) ?? null,step,owner);
     if (!row) throw Error('Поручение недоступно');
     if (!ticket) return row;
-    db.run('INSERT INTO update_wait(step,ticket,revision) VALUES(?,?,?)',[step,ticket,args.revision as string]);
+    db.run('INSERT INTO release_wait(step,ticket,revision) VALUES(?,?,?)',[step,ticket,args.revision as string]);
     return {...row,phase,ticket};
   })();
 }
@@ -188,7 +196,7 @@ export function canDispatch(db:Database,owner:number,task:number,message:number)
     LEFT JOIN pending_messages q ON q.id=m.id
     WHERE w.task=? AND CASE WHEN json_extract(q.images,'$.updateTicket') IS NOT NULL
       THEN w.phase='waiting' AND m.kind='resume' AND w.owner=m.session AND EXISTS(
-        SELECT 1 FROM update_wait WHERE step=w.step AND verified=1 AND restarted=1
+        SELECT 1 FROM release_wait WHERE step=w.step AND verified=1 AND restarted=1
           AND ticket=json_extract(q.images,'$.updateTicket'))
       ELSE w.phase IN ('open','retry','review') END
     AND (m.id=w.step OR m.parent=w.step OR (m.kind='send' AND EXISTS(
@@ -211,7 +219,7 @@ export function checkEvidence(db:Database,owner:number,step:number,after:number)
 
 export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
   const db=sessions.db;
-  const parked=db.query<{owner:number;id:number},[]>(`SELECT w.owner,q.id FROM update_wait u
+  const parked=db.query<{owner:number;id:number},[]>(`SELECT w.owner,q.id FROM release_wait u
     JOIN assignment_watch w ON w.step=u.step AND w.phase='waiting'
     JOIN request_steps m ON m.parent=w.step AND m.kind='resume' AND m.state='queued'
     JOIN pending_messages q ON q.id=m.id AND q.session_id=w.owner
@@ -221,7 +229,7 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
     if (session.queue.releaseVerified(id)) session.resumePending(true);
   }
   const rows=db.query<Watch,[number,number]>(`SELECT w.*,u.ticket,r.state,r.result,s.status,s.harness FROM assignment_watch w
-    LEFT JOIN update_wait u ON u.step=w.step AND u.verified=1 AND u.restarted=1
+    LEFT JOIN release_wait u ON u.step=w.step AND u.verified=1 AND u.restarted=1
     LEFT JOIN request_steps r ON r.id=w.step JOIN sessions s ON s.id=w.owner
     JOIN request_steps parent ON parent.id=w.root
     WHERE ((w.phase IN ('open','retry','blocked','review') AND w.due<=?)
@@ -268,7 +276,7 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
         session.enqueueAssignment(interrupted ? 'check' : 'continue',text,w.step,id=>{
           const claim=db.query(`UPDATE assignment_watch SET failures=0,attempts=0,due=?
             WHERE task=? AND step=? AND owner=? AND phase='waiting'
-            AND EXISTS (SELECT 1 FROM update_wait WHERE step=? AND ticket=? AND verified=1 AND restarted=1)`)
+            AND EXISTS (SELECT 1 FROM release_wait WHERE step=? AND ticket=? AND verified=1 AND restarted=1)`)
             .run(now+delays[0],w.task,w.step,w.owner,w.step,w.ticket);
           if (!claim.changes) throw Error('Ожидание обновления уже закрыто');
           db.run("UPDATE pending_messages SET images=json_set(images,'$.updateTicket',?) WHERE id=?",[w.ticket,id]);
