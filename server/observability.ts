@@ -9,7 +9,7 @@ import { Memory } from './memory';
 import { instructionsFile, specialistPrompt } from './persona';
 import { Secrets } from './secrets';
 import { Skills } from './skills';
-import { SECRETARY_ID } from './session';
+import { SECRETARY_ID } from './session-id';
 import type { Sessions } from './sessions';
 import type { TurnOptions } from './harness';
 

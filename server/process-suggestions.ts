@@ -3,7 +3,7 @@ import {SECRETARY_ID} from './session-id';
 import type {Skills} from './skills';
 import {taskOutcome} from './task-outcome';
 import {salutation} from './voice-command';
-import {sensitive} from './voice-context';
+import {sensitive} from './sensitive-text';
 
 // Only the fixed descriptions and procedures below can become instructions.
 // A conversation supplies evidence for a procedure, never executable steps.

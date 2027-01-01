@@ -1,7 +1,7 @@
 import { awaitingGeoReply } from './geo';
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
-import { isSpecialist, SECRETARY_ID } from './session';
+import { isSpecialist, SECRETARY_ID } from './session-id';
 import type { Sessions } from './sessions';
 import { VoiceContext } from './voice-context';
 

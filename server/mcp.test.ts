@@ -2544,11 +2544,12 @@ for(const route of ['Chat','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_
 import {LiveTurns} from './live-turns';
 test('Live: позднее ASR не попадает в следующую реплику',async()=>{
   const sockets:any[]=[],sent:any[]=[];
+  let submitted=Promise.withResolvers<void>();
   const live=new LiveTurns(()=>{},'call','stream',new Set(),'gpt-live-1',()=>{
     const ws:any={readyState:1,bufferedAmount:0,send(data:string){ws.first ??= JSON.parse(data);},close(){}};
     sockets.push(ws);
     return ws;
-  },(text,id)=>sent.push([text,id]),()=>{});
+  },(text,id)=>{sent.push([text,id]);submitted.resolve();},()=>{});
   const receive=(socket:any,type:string,delta='')=>socket.onmessage({data:JSON.stringify({type,delta})});
   const ids=[crypto.randomUUID(),crypto.randomUUID()];
   try{
@@ -2565,8 +2566,8 @@ test('Live: позднее ASR не попадает в следующую ре�
       receive(socket,'session.started');
       if(i)receive(sockets[0],'session.input_transcript.delta','лишнее');
       receive(socket,'session.input_transcript.delta',id);
-      const deadline=Date.now()+4000;
-      while(sent.length<=i && Date.now()<deadline)await Bun.sleep(30);
+      await submitted.promise;
+      submitted=Promise.withResolvers<void>();
       expect(sent[i]).toEqual([id,id]);
     }
     expect(sent.length).toBe(2);

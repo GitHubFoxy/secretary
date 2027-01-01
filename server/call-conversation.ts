@@ -1,3 +1,4 @@
+import {localModel} from './call-model.js';
 import {speechText} from './speech-text';
 import type {VoiceCalls} from './calls';
 import type {Sessions} from './sessions';
@@ -86,7 +87,6 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
 }
 
 // The local input uses the same VAD, queue and reply path without a cloud connection.
-export const localModel='secretary-local';
 const local={id:localModel,name:'Secretary · локальная речь',voices:['default']};
 export const localInput:Providers={
   catalog:()=>({asr:[local],llm:[local],tts:[local]}),

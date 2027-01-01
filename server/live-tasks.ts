@@ -5,8 +5,10 @@ import type { Database } from 'bun:sqlite';
 import { mkdtempSync, realpathSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { specialistModel } from './persona';
-import { SECRETARY_ID, type Session } from './session';
-import { SessionCreationRejected, type Sessions } from './sessions';
+import { SECRETARY_ID } from './session-id';
+import type { Session } from './session';
+import { SessionCreationRejected } from './session-creation';
+import type { Sessions } from './sessions';
 
 export class LiveStartRejected extends Error {
   readonly name = 'LiveStartRejected';

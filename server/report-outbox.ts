@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { reportText } from './chat';
-import { isSpecialist, isInternal, SECRETARY_ID, type Session } from './session';
+import { isSpecialist, isInternal, SECRETARY_ID } from './session-id';
+import type { Session } from './session';
 import type { Schedules } from './schedules';
 
 type PendingReport = { id: string; child_id: number; parent_id: number; text: string };

@@ -1,44 +1,26 @@
 <script>
-  import { onMount } from 'svelte';
+  import { skillCatalog } from '../skill-catalog.svelte.js';
   import { skillDiff } from '../skill-diff.js';
   import Icon from './Icon.svelte';
 
   let { agent, request } = $props();
-  let catalog = $state(null);
-  let busy = $state(false);
-  let error = $state('');
+  // SkillsScreen destroys the section on disconnect or agent change.
+  const view = skillCatalog(
+    command => request(command ?? {type:'reviewSkills', id:agent.id}),
+    'Навыки недоступны.', 'Не удалось обновить навыки.',
+  );
+  const {catalog, busy, error} = $derived(view.state);
   let expanded = $state(null);
-  let disposed = false;
   const contextNotice = 'У задач с навыком отдельный контекст модели. Одобрение и отзыв действуют во всех связанных чатах этой области.';
 
-  // SkillsScreen destroys the section on disconnect or agent change.
-  onMount(() => {
-    load();
-    return () => { disposed = true; };
-  });
-
   async function load(command) {
-    if (busy || disposed) return;
-    busy = true;
-    error = '';
-    try {
-      const result = await request(command ?? {type:'reviewSkills', id:agent.id});
-      if (disposed) return;
-      if (!Array.isArray(result.items) || typeof result.scope !== 'string' || !Number.isInteger(result.epoch))
-        throw Error('Навыки недоступны.');
-      if (catalog?.scope !== result.scope) expanded = null;
-      catalog = result;
-    } catch (e) {
-      if (disposed) return;
-      catalog = null;
-      error = e.message || 'Не удалось обновить навыки.';
-    } finally {
-      if (!disposed) busy = false;
-    }
+    const scope = catalog?.scope;
+    await view.load(command);
+    if (scope !== catalog?.scope) expanded = null;
   }
 
   function decide(item, decision, version) {
-    if (busy || disposed) return;
+    if (busy || view.disposed) return;
     const {scope, epoch} = catalog;
     const {name, revision, draft} = item;
     const command = {type:'reviewSkillDecision', id:agent.id, scope, epoch, name, revision, decision};
