@@ -15,10 +15,10 @@ jobs:
         with:
           bun-version: 1.3.5
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
-      - run: bun test ./scripts/verify.test.ts
-      - run: bun run test:server
       - name: Connect autofill (synthetic fixtures)
         run: python3 -B -m unittest discover -s connect/autofill -v
+      - run: bun test ./scripts/verify.test.ts
+      - run: bun run test:server
       - run: bun test tests/android-control/agent.test.ts
       - run: bun tests/machines/report-ping.ts
   web:
