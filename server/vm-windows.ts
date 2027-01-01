@@ -112,10 +112,14 @@ export function wslMachine(root: string, run = wsl, getImage = download, hold: (
       if (!alive || alive.exitCode !== null) alive = hold(guest(name));
     },
     async stop() {
-      if (!existsSync(ready)) return;
+      // Первичная настройка может оборваться после импорта, до записи configured.
+      if (!existsSync(owner) && !existsSync(ready)) return;
       const name = distribution();
-      if ((await run(['--list','--running','--quiet'])).split(/\s+/).includes(name))
+      const running = async () => (await run(['--list','--running','--quiet'])).split(/\r?\n/).some(line => line.trim() === name);
+      if (await running()) {
         await run(['--terminate',name]);
+        if (await running()) throw Error('WSL не подтвердила остановку фоновой машины');
+      }
       alive = undefined;
     },
     async exec(script: string, signal: AbortSignal) {

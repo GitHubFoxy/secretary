@@ -13,17 +13,19 @@ test('WSL: один импорт, только свой дистрибутив, 
   try {
     let owned = '', imports = 0, installs = 0, executions = 0;
     const stops: string[] = [];
+    let running = false;
     async function run(args:string[], script?:string) {
       switch (args[0]) {
         case '--version': return 'WSL 2';
-        case '--list': return ['Ubuntu', owned].join('\r\n');
+        case '--list': return ['Ubuntu', running ? owned : ''].join('\r\n');
         case '--import':
           imports++;
           owned = args[1];
           expect(args.slice(-2)).toEqual(['--version','2']);
           return '';
-        case '--terminate': stops.push(args[1]); return '';
+        case '--terminate': running = false; stops.push(args[1]); return '';
         case '--distribution':
+          running = true;
           expect(args[1]).toBe(owned);
           if (args.includes('root')) {
             installs++;
@@ -49,6 +51,32 @@ test('WSL: один импорт, только свой дистрибутив, 
     expect(stops).toEqual([owned,owned]);
     expect(owned).toMatch(/^Secretary-/);
   } finally { rmSync(root, {recursive:true, force:true}); }
+});
+
+test('WSL: после сбоя настройки остановка проверяет свой дистрибутив даже без configured', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'wsl-restart-'));
+  try {
+    let owned = '', running = true, attempts = 0;
+    async function run(args:string[]) {
+      if (args[0] === '--import') owned = args[1];
+      if (args[0] === '--list') {
+        expect(args).toEqual(['--list','--running','--quiet']);
+        return running ? 'Ubuntu\r\n'+owned : 'Ubuntu';
+      }
+      if (args[0] === '--terminate') {
+        expect(args[1]).toBe(owned);
+        if (++attempts === 1) throw Error('terminate failed');
+        if (attempts === 3) running = false;
+      }
+      return '';
+    }
+    const create = () => wslMachine(root,run,async () => {},() => {});
+    await expect(create().start()).rejects.toThrow('terminate failed');
+    await expect(create().stop()).rejects.toThrow('не подтвердила');
+    await create().stop();
+    await create().stop();
+    expect(attempts).toBe(3);
+  } finally { rmSync(root,{recursive:true,force:true}); }
 });
 
 test('WSL: установка без лишнего дистрибутива просит перезагрузку до импорта', async () => {
