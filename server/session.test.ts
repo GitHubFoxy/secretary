@@ -5149,3 +5149,26 @@ test('Сверка поручения при передаче закрывает
   reconcileAssignments(restored.sessions,due+600000);
   expect(restored.calls).toHaveLength(0);
 });
+
+test('Сверка поручения не передаёт работу, когда продолжение уже отправлено и ожидает ACK',async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const next=await create({harness:'codex'});
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+65000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Сверка на месте'});
+  calls[0].answer('Промежуточный отчёт');
+  await tick();
+  calls[1].start();
+  sessions.schedules.tick(due);
+  await tick();
+  calls[2].options.onDispatching();
+  const send=()=>sessions.sendToSpecialist(next.id,'Параллельное действие',{delegated:true,parent:sessions.get(1).requestSource});
+  expect(send).toThrow('уже есть продолжение');
+  calls[2].options.onAccepted();
+  expect(send).toThrow('уже есть продолжение');
+  expect(db.query('SELECT task,owner FROM assignment_watch').values()).toEqual([[step,worker.id]]);
+  expect(calls).toHaveLength(3);
+  calls[1].answer('NO_REPLY');
+  calls[2].answer('NO_REPLY');
+  await tick();
+});

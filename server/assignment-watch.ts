@@ -122,10 +122,22 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
 type Watch={task:number;root:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
 
 export function continuationTask(db:Database,kind:'send'|'resume',parent:number) {
-  return db.query<{task:number},[string,number,number]>(`SELECT w.task FROM assignment_watch w
-    WHERE w.step=CASE WHEN ?='resume' THEN ? ELSE (
-      SELECT CASE WHEN kind='report' THEN parent WHEN kind='resume' THEN id END
-      FROM request_steps WHERE id=? AND session=${SECRETARY_ID}) END`).get(kind,parent,parent)?.task;
+  const row=db.query<{task:number;step:number;source:number},[string,number,number]>(`
+    WITH RECURSIVE lineage(id,source) AS (
+      SELECT CASE WHEN ?='resume' THEN ? ELSE (
+        SELECT CASE WHEN kind='report' THEN parent WHEN kind='resume' THEN id END
+        FROM request_steps WHERE id=? AND session=${SECRETARY_ID}) END,0
+      UNION ALL
+      SELECT r.parent,CASE WHEN l.source=0 THEN l.id ELSE l.source END
+        FROM lineage l JOIN request_steps r ON r.id=l.id WHERE r.kind='resume'
+    )
+    SELECT w.task,w.step,CASE WHEN l.source=0 THEN l.id ELSE l.source END AS source
+      FROM lineage l JOIN assignment_watch w ON w.step=l.id OR w.task=l.id LIMIT 1`).get(kind,parent,parent);
+  if (!row) return;
+  if (row.step!==row.source || db.query(`SELECT 1 FROM pending_messages
+      WHERE json_extract(images,'$.assignmentTask')=? LIMIT 1`).get(row.task))
+    throw Error('У поручения уже есть продолжение. Сверьте его состояние перед передачей.');
+  return row.task;
 }
 
 export function canDispatch(db:Database,owner:number,task:number,message:number) {

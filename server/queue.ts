@@ -219,9 +219,10 @@ export class MessageQueue {
   add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { jobUntil, origin, isolated, ownerInput, route = ReportRoute.Parent, plainMessage, mode, system = false, callReport = false, commit, clientMessageId, callId }: { jobUntil?: number; origin?: Origin; isolated?: boolean; ownerInput?: boolean; route?: ReportRoute; plainMessage?: boolean; mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
     const receivedAt = Date.now();
     // A previous Host discards isolated inputs at startup. It cannot safely run a protected continuation.
-    const assignmentTask=origin?.kind==='resume' || origin?.kind==='send'
-      ? continuationTask(this.db,origin.kind,origin.parent) : undefined;
+    let assignmentTask:number|undefined;
     const saved = this.db.transaction(() => {
+      if (origin?.kind==='resume' || origin?.kind==='send')
+        assignmentTask=continuationTask(this.db,origin.kind,origin.parent);
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
         images, files, jobUntil, receivedAt, assignmentTask, isolated:assignmentTask ? true : isolated, ownerInput, plainMessage, system, callReport, callId, mode,
         delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
