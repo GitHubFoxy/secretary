@@ -3434,3 +3434,27 @@ for (const source of ['exception','adapter','codex','guard']) for (const accepte
     expect(calls[3].text).toContain('Компиляция остановлена');
   });
 }
+
+for (const stage of ['guard','oom','adapter']) {
+  test('Specialist сообщает Secretary о нехватке памяти без повтора: '+stage, async () => {
+    const env = setup();
+    servers.push(env.server);
+    const {calls,sessions,callTool} = env;
+    const id = (await callTool(1,'send',{name:'Build',folder:'/tmp',message:'Сборка'})).data.id;
+    const { WorkerPressure } = await import('./resources');
+    if (stage !== 'guard') calls[0].start();
+    if (stage === 'adapter') {
+      calls[0].options.onEvent({type:'result',is_error:true,error:{code:'ENOMEM'},result:'private path'});
+      calls[0].end(false);
+    } else calls[0].fail(new WorkerPressure(stage === 'guard' ? 'MEMORY_RESERVE':'OOM'));
+    await flush();
+    expect(sessions.get(id).queue.select('retry').items).toHaveLength(0);
+    const errors = chatPage(env.db,id).messages.filter(m=>m.kind === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({resourceNotice:true});
+    expect(errors[0].text).toStartWith(stage === 'guard' ? 'Не удалось начать работу.' : 'Работа остановилась.');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].text).toContain('Specialist');
+    expect(calls[1].text).not.toContain('private path');
+  });
+}

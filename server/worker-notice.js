@@ -10,13 +10,15 @@ const reasons = new Map([
 
 export function isResourceCode(code) { return reasons.has(code); }
 
-function workerFailureText(code, started) {
+function workerFailureText(code, started, role) {
   const reason = reasons.get(code);
-  if (reason) return (started ? 'Работа Worker прервана: ' : 'Worker не запущен: ')+reason+(code.startsWith('E') ? ' ('+code+')' : '')+'. Автоматического повтора не будет.';
+  if (reason) return (started ? 'Работа '+role+' прервана: ' : role+' не запущен: ')+reason+(code.startsWith('E') ? ' ('+code+')' : '')+'. Автоматического повтора не будет.';
 }
 
-export function workerReport(code, started) {
-  return workerFailureText(code,started)+' Передай Secretary этап и причину сбоя.';
+export function workerReport(code, started, role = 'Worker') {
+  return workerFailureText(code,started,role)+(role === 'Specialist'
+    ? ' Объясни владельцу этап и причину сбоя без технических подробностей.'
+    : ' Передай Secretary этап и причину сбоя.');
 }
 
 export function resourceNotice(message) {
@@ -43,7 +45,8 @@ export function resourceNotice(message) {
 const reports = new Map();
 for (const code of reasons.keys()) {
   for (const phase of ['START','RUN']) {
-    reports.set(workerReport(code,phase === 'RUN'),resourceNotice('WORKER_RESOURCE_'+phase+'_'+code));
+    for (const role of ['Worker','Specialist'])
+      reports.set(workerReport(code,phase === 'RUN',role),resourceNotice('WORKER_RESOURCE_'+phase+'_'+code));
   }
 }
 

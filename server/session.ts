@@ -1199,7 +1199,8 @@ export class Session {
     const localReply=this.id===SECRETARY_ID && items.length===1 ? items[0].speechTarget?.localReply : undefined;
     if (speechTarget && !localReply) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
-    const localWorker = this.row.node_id === null && !!this.row.parent_id && !isSpecialist(this.row) && !this.row.orphaned_worker;
+    const localAgent = this.row.node_id === null && this.id !== SECRETARY_ID && !this.row.orphaned_worker;
+    const specialist = isSpecialist(this.row);
     let adapterFailure: Error | undefined;
     let terminalFailure = false;
     let awaitingCodexEnd = false;
@@ -1421,14 +1422,14 @@ export class Session {
           if (internal && !answer.error) event = { ...event, internalAnswer: true };
           const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
           if (terminal && failed) terminalFailure = true;
-          if (localWorker && !compact && !turn.limit && !turn.userInterrupt &&
+          if (localAgent && !compact && !turn.limit && !turn.userInterrupt &&
               ((terminal && failed) || event.type === 'error' || (event.method === 'error' && !event.params?.willRetry))) {
             const detail = event.params?.turn?.error ?? event.params?.error ?? event.error ?? event;
             const code = resourceFailure(detail);
             // Keep the original event in the journal. Only the normalized failure
             // below should reach the chat and the parent.
-            if (code || (terminal && failed)) event = {...event,internalAnswer:true};
-            if (code || !adapterFailure) {
+            if (code || (!specialist && terminal && failed)) event = {...event,internalAnswer:true};
+            if (code || (!specialist && !adapterFailure)) {
               const message = detail?.message ?? event.result;
               adapterFailure = Object.assign(new Error(typeof message === 'string' ? message : 'Ошибка адаптера Worker'),{code});
             }
@@ -1529,7 +1530,7 @@ export class Session {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.returnPrimary && !turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (selection) this.switches?.defer(selection.route,error);
-        const resource = localWorker && !compact && (resourceFailure(error) ?? resourceFailure(adapterFailure));
+        const resource = localAgent && !compact && (resourceFailure(error) ?? resourceFailure(adapterFailure));
         const started = turn.delivery !== 'waiting' || resource === 'OOM';
         launchError = resource || adapterFailure ? {blocked:true} : error;
         if (!compact) failure = error instanceof Error ? error.message : String(error);
@@ -1540,7 +1541,7 @@ export class Session {
         if (!compact && !resource) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
         if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
           turn.errorReport = resource
-            ? workerReport(resource,started)
+            ? workerReport(resource,started,specialist ? 'Specialist' : 'Worker')
             : `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;
         if (turn.delivery === 'accepted') {
           this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));
