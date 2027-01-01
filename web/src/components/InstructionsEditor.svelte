@@ -37,9 +37,9 @@
     <h1 class="min-w-0 flex-1 truncate px-1 text-sm font-medium text-neutral-100">{title}</h1>
     <button class="btn px-3 py-1.5 text-xs" disabled={!dirty || saving} onclick={save}>Сохранить</button>
   </header>
-  <div class="flex min-h-0 flex-1 flex-col gap-3 p-4">
+  <div class="mx-auto flex min-h-0 w-full max-w-2xl flex-1 flex-col gap-3 overflow-y-auto p-4">
     <p class="text-xs text-neutral-500">{hint} Применяется со следующего сообщения.</p>
-    <textarea class="field min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed" aria-label={`Инструкции: ${title}`} spellcheck="false" disabled={!loaded} placeholder="Пока пусто — работают только встроенные инструкции" bind:value={text}></textarea>
+    <textarea class="field min-h-32 flex-1 resize-none font-mono text-xs leading-relaxed" aria-label={`Инструкции: ${title}`} spellcheck="false" disabled={!loaded} placeholder="Пока пусто — работают только встроенные инструкции" bind:value={text}></textarea>
     {#if status}<p role="status" class="text-xs text-neutral-500">{status}</p>{/if}
     {#if system}
       <details class="rounded-xl border border-neutral-800 text-xs">

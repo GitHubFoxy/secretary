@@ -1,3 +1,4 @@
+import { decodePCM } from './pcm-base64.js';
 // Only output nodes are replaced. The microphone can share this clock.
 export function playback(context, changed) {
   const queue = new Set();
@@ -12,6 +13,7 @@ export function playback(context, changed) {
     };
     item.start = Math.max(next, context.currentTime);
     source.start(item.start, item.offset);
+    item.onStart?.(item.start, item.offset);
     next = item.start + item.buffer.duration - item.offset;
   }
   function stopNode(item) {
@@ -38,8 +40,8 @@ export function playback(context, changed) {
   return {
     get playing() { return queue.size > 0; },
     get heard() { return duration - (paused ? next : Math.max(0, next - context.currentTime)); },
-    add(buffer) {
-      const item = {buffer, offset:0};
+    add(buffer, onStart) {
+      const item = {buffer, offset:0, onStart};
       queue.add(item);
       duration += buffer.duration;
       if (paused) next += buffer.duration;
@@ -106,7 +108,7 @@ export function createSpeechPlayer(onChange, AudioContextImpl = AudioContext, on
     audio(data, rate) {
       if (!active) return;
       unlock();
-      const raw = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      const raw = decodePCM(data);
       const bytes = new Uint8Array(raw.length + (carry === null ? 0 : 1));
       if (carry !== null) bytes[0] = carry;
       bytes.set(raw, carry === null ? 0 : 1);

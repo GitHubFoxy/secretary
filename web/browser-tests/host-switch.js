@@ -81,6 +81,7 @@ try {
   await page.getByText('Account A',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Список сессий'}).click();
   await page.getByRole('button',{name:'Профиль', exact:true}).click();
+  await page.getByRole('button',{name:/Указать имя|Изменить имя/}).click();
   const owner = page.locator('#owner-name');
   await owner.fill('ALFA');
   active = 'B';

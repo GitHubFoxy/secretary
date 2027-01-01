@@ -86,6 +86,8 @@ async function run(browser) {
     });
     server.onMessage((raw) => {
       const msg = JSON.parse(raw);
+      // Simulate losing *both* durable receipt paths before disconnect.
+      if (lost && msg.type === 'queue') return;
       if (lost && msg.type === 'reply' && msg.requestId === lost) {
         client.close();
         server.close();

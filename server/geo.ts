@@ -1,3 +1,4 @@
+import {eventRows,parseEventRow} from './event-archive';
 import { createHash } from 'node:crypto';
 import { SECRETARY_ID } from './session-id';
 import type { Database } from 'bun:sqlite';
@@ -32,21 +33,15 @@ export function initGeo(db: Database) {
 }
 
 // Direct chat records the user event after this call. MCP has already recorded it.
-function previousTurn(db:Database,source:string) {
-  const previous = db.query("SELECT json_extract(json,'$.clientMessageId') AS turn FROM events " +
-    "WHERE session_id=? AND json_extract(json,'$.type')='user' AND json_extract(json,'$.clientMessageId') IS NOT ? " +
-    "ORDER BY rowid DESC LIMIT 1").get(SECRETARY_ID,source) as {turn:string|null}|null;
-  return previous?.turn;
-}
-
-function lastOwnerInput(db:Database) {
-    return db.query(`SELECT json_extract(json,'$.clientMessageId') AS turn FROM events
-      WHERE session_id=? AND json_extract(json,'$.type')='user' ORDER BY rowid DESC LIMIT 1`)
-      .get(SECRETARY_ID) as {turn:string|null}|null;
+function lastOwnerInput(db:Database, except?:string) {
+  for (const row of eventRows(db, SECRETARY_ID, {order:'desc', types:['user']})) {
+    const turn = parseEventRow(row).clientMessageId ?? null;
+    if (turn !== except) return turn;
+  }
 }
 
 export function awaitingGeoReply(db:Database) {
-  return !!awaitingText(db,lastOwnerInput(db)?.turn);
+  return !!awaitingText(db,lastOwnerInput(db));
 }
 
 function awaitingText(db:Database,source?:string|null) {
@@ -121,11 +116,11 @@ function handleRequest(db:Database,source:string,input:string) {
   const office = /^я имел(?:а)? в виду офис$/iu.test(phrase);
   const status = /^а ты поставил$/iu.test(phrase);
   const contextual = contextualCancel || !!edit || status || office;
-  const previous = contextual ? previousTurn(db,source) : null;
+  const previous = contextual ? lastOwnerInput(db,source) : null;
   if (contextualCancel && awaitingText(db,previous)) return 'Напоминание не создано.';
   if (task===undefined && !contextual && !cancel && !forget) {
     task = replyText(input,phrase);
-    if (!task || !awaitingText(db,previousTurn(db,source))) return;
+    if (!task || !awaitingText(db,lastOwnerInput(db,source))) return;
   }
   if ((task!==undefined || edit) && conditions.test(phrase))
     return 'Могу напомнить один раз при следующем возвращении без дополнительных условий. Подойдёт?';
@@ -341,7 +336,7 @@ export function geoTool(db:Database,source:string,input:string,args:Record<strin
   if (args.op!=='apply') throw new Error('Неизвестная операция');
   // A slow tool call must never consume a clarification from a newer message.
   if (!db.query('SELECT 1 FROM geo_requests WHERE source=?').get(source)) {
-    if (lastOwnerInput(db)?.turn !== source) throw new Error('В чате уже есть новая реплика');
+    if (lastOwnerInput(db) !== source) throw new Error('В чате уже есть новая реплика');
   }
   const answer = geoRequest(db,source,input);
   if (!answer) throw new Error('Нет однозначной просьбы о возвращении домой');

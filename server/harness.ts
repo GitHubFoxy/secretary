@@ -74,14 +74,15 @@ function safeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 // macOS has no setsid executable. Bun's detached mode creates a separate process group there.
 // If Secretary itself dies, systemd kills whatever is left (secretary.service uses KillMode=control-group).
-export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey, ephemeralFrames, mcpRole }: Pick<TurnOptions, 'mcpRole' | 'interrupt' | 'stop' | 'todoKey' | 'ephemeralFrames'>, env: NodeJS.ProcessEnv = process.env) {
+export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey, ephemeralFrames, mcpRole, assignmentCheck }: Pick<TurnOptions, 'assignmentCheck' | 'mcpRole' | 'interrupt' | 'stop' | 'todoKey' | 'ephemeralFrames'>, env: NodeJS.ProcessEnv = process.env) {
   // A missing session folder (deleted worktree, moved project) is the usual cause of
   // "ENOENT: no such file or directory, posix_spawn setsid": fail early with a marker
   // that chat.ts turns into a Russian hint, instead of a raw posix_spawn error.
   if (!existsSync(cwd)) throw new Error(`SESSION_FOLDER_MISSING: нет папки ${cwd}`);
   // setsid itself can start even when the target CLI cannot. Detect that before dispatch.
   if (!Bun.which(args[0], { cwd, PATH: safeEnv(env).PATH })) throw new Error('CLI_MISSING');
-  const group = mcpRole === 'worker' || mcpRole === 'specialist' ? workerGroup() : undefined;
+  // An isolated assignment check runs for a Specialist without any MCP role.
+  const group = assignmentCheck || mcpRole === 'worker' || mcpRole === 'specialist' ? workerGroup() : undefined;
   let child: ReturnType<typeof Bun.spawn>;
   try {
     child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...(group?.command(args) ?? args)] : args, {

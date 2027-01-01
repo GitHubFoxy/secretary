@@ -1,3 +1,4 @@
+import { archiveEvents } from './event-archive';
 import {prepareFolder} from './new-folder';
 import {existsSync,symlinkSync} from 'node:fs';
 import { createDispatcher, dispatcherFor } from './mcp-dispatcher';
@@ -15,19 +16,20 @@ import { openDatabase, recall, writeEvent } from './database';
 import { draftState, getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import { harnessTiming, type Turn, type TurnOptions } from './harness';
-import type { Session } from './session';
+import { NodeImagesRejected, type Session } from './session';
 import { ReportRoute } from './queue';
 import { VoiceContext } from './voice-context';
 import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
-type Call = { startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
+type Call = { images: Parameters<Turn>[2]; startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
 function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"], publish?: (event: any) => void, prepareLocalFolder?:typeof prepareFolder) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
-  const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
+  const turn: Turn = (options, text, images) => new Promise((resolve, reject) => calls.push({
+    images,
     text, options, startedAt: Date.now(),
     start() { options.onSessionId(options.resumeId ?? `thread-${calls.length}`); options.onDispatching(); options.onAccepted(); },
     answer(answer) { options.onEvent({ type: 'result', result: answer }); resolve(true); },
@@ -886,6 +888,31 @@ test('Node сохраняет привязку, ждёт связи и полу�
   calls[0].start(); calls[0].answer('готово'); await tick();
   expect(routes[1]).toBe(`n/${parent.id}/claude`);
   expect(calls[1].text).toContain('готово');
+});
+
+test('Host проверяет текущий лимит Node до записи в очередь и принимает повтор после обновления', async () => {
+  const {node, sessions, create, calls} = machines();
+  node.harnesses = ['codex'];
+  const session = await create({nodeId:'n', harness:'codex'});
+  const photos = Array(20).fill({type:'image/png', data:'iVBORw0KGgo='});
+  const id = crypto.randomUUID();
+  const send = () => session.send('серия', photos, false, false, undefined, [], id);
+  Object.assign(node, {maxImages:4});
+  expect(sessions.nodes[0].maxImages).toBe(4);
+  expect(send).toThrow(NodeImagesRejected);
+  expect(send).toThrow('4');
+  node.online = false;
+  expect(send).toThrow('подключите');
+  Object.assign(node, {online:true, maxImages:0});
+  expect(send).toThrow('обновите');
+  expect(session.queue.length).toBe(0);
+  expect(calls).toHaveLength(0);
+  Object.assign(node, {maxImages:20});
+  send();
+  expect(calls[0].images).toEqual(photos);
+  calls[0].start();
+  calls[0].answer('готово');
+  await tick();
 });
 
 test('Node отклоняет неверные настройки и вложения до очереди', async () => {
@@ -3872,6 +3899,7 @@ test(`отмена фото до передачи в активном чате �
   expect(live).toMatchObject({kind:'cancelled',canRetryPhoto:true});
   if (live?.kind!=='cancelled') throw Error('нет отмены');
   expect(live.retryPhotoId).toBeString();
+  archiveEvents(db);
   const row=chatPage(db,target.id).messages.find(m=>m.kind==='cancelled' && m.clientMessageId===key);
   expect(row).toMatchObject({retryPhotoId:live.retryPhotoId});
   expect(calls).toHaveLength(1);
@@ -4383,6 +4411,23 @@ test('Новая папка на Node до создания Specialist, отка
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
 });
 
+test('повтор после потери подтверждения доставляет одну подпись и 20 фото по порядку', async () => {
+  const {create, calls} = setup();
+  const session = await create();
+  const id = crypto.randomUUID();
+  const photos = Array.from({length:20}, (_, i) => ({type:'image/jpeg', data:Buffer.from([255,216,255,i]).toString('base64')}));
+  expect(() => session.send('лишнее', [...photos, photos[0]])).toThrow('20');
+  const send = () => session.send('подпись', photos, false, false, undefined, [], id);
+  send();
+  calls[0].start();
+  send();
+  calls[0].answer('готово');
+  await tick();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe('подпись');
+  expect(calls[0].images).toEqual(photos);
+});
+
 test('в активном ходе Owner опережает поручение и серию отчётов, каждый отчёт сохраняется', async () => {
   const {sessions,calls} = setup();
   const s = sessions.get(1);
@@ -4759,6 +4804,97 @@ test('сжатие личного контекста и поздний файл 
   await compact;
   expect(JSON.stringify(s.events())).toContain('PRIVATE-COMPACT');
   expect(JSON.stringify(s.eventsForMcp(100,0))).not.toContain('PRIVATE');
+});
+
+test('Знания специалиста доступны в чате один раз, с привязанным источником и штатным возвратом', async () => {
+  const { grantKnowledge, publishKnowledge } = await import('./knowledge');
+  const {db,sessions,create,calls} = setup();
+  const mentor = await create({name:'Ментор'});
+  const main = sessions.get(1);
+  const question = 'Какая у меня завтра тренировка?';
+  const peer = ()=>{};
+  const ask = (text:string,id=crypto.randomUUID()) =>
+    main.send(text,[],false,false,undefined,[],id,undefined,false,{steer:true,peer});
+  const day = new Date(Date.now()+86400000).toISOString().slice(0,10);
+  const answer = 'Разминка 10 минут.\n\nТри подхода по 12 приседаний, отдых 60 секунд.\n\nЗаминка 5 минут.';
+  grantKnowledge(db,mentor.id,'plan','UTC',[question]);
+  publishKnowledge(db,mentor.id,{key:'plan',expected:0,entries:[{day,answer,source:'Правка от тренера'}],
+    validUntil:new Date(Date.now()+60000).toISOString()});
+  sessions.setFastMode(true);
+  const id = crypto.randomUUID();
+  ask(question,id);
+  ask(question,id);
+  ask('Откуда ты это знаешь?');
+  const messages = chatPage(db,1).messages;
+  expect(messages).toHaveLength(4);
+  expect(messages[1].text).toContain(answer);
+  for (const index of [1,3]) {
+    expect(messages[index].text).toContain('Правка от тренера');
+    expect(messages[index].text).toContain(day);
+    expect(messages[index].text).toContain('Ментор');
+  }
+  expect(replies(db,0).items).toHaveLength(2);
+  expect(main.eventsForMcp(10,0)).toEqual([]);
+  expect(chatTranscript(db,1)).toBe('');
+  expect(recall(db,1,'приседаний')).toEqual([]);
+  expect(calls).toHaveLength(0);
+  sessions.setFastMode(false);
+  ask(question);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe(question);
+  calls[0].start(); calls[0].answer('Обычный ответ'); await tick();
+  sessions.setFastMode(true);
+  ask('Откуда ты это знаешь?');
+  expect(calls).toHaveLength(2);
+});
+
+test('Отсутствие публикации передаёт вопрос обычному Secretary один раз с адресом специалиста', async () => {
+  const {grantKnowledge} = await import('./knowledge');
+  const {db,sessions,create,calls} = setup();
+  const specialist = await create();
+  const question = 'Что завтра в календаре?';
+  grantKnowledge(db,specialist.id,'agenda','UTC',[question]);
+  sessions.setFastMode(true);
+  const id = crypto.randomUUID();
+  for (let i=0;i<2;i++) sessions.get(1).send(question,[],false,false,undefined,[],id,undefined,false,true);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe(question);
+  expect(calls[0].options.systemPrompt).toContain('№'+specialist.id);
+  calls[0].start(); calls[0].answer('Обычный ответ'); await tick();
+  expect(pending(db)).toBe(0);
+});
+
+test('Датированные ответы изолированы по соединению и не попадают в обычный маршрут',async()=>{
+  const {grantDataset,publishKnowledge}=await import('./knowledge');
+  const {db,sessions,create,calls}=setup();
+  const specialist=await create();
+  const chat=sessions.get(1);
+  const a=()=>{},b=()=>{};
+  const send=(peer:()=>void,text:string)=>{
+    const uuid=crypto.randomUUID();
+    for(let i=0;i<2;i++) chat.send(text,[],false,false,undefined,[],uuid,undefined,false,{peer});
+  };
+  grantDataset(db,specialist.id,'trip','UTC',['поездка']);
+  publishKnowledge(db,specialist.id,{key:'trip',expected:0,validUntil:new Date(Date.now()+60000).toISOString(),
+    entries:[{day:new Date().toISOString().slice(0,10),answer:'Секретные заметки',source:'Локальный блокнот'}]});
+  sessions.setFastMode(true);
+  send(a,'Покажи поездки на сегодня');
+  send(a,'Какой источник?');
+  expect(calls).toHaveLength(0);
+  send(b,'Какой источник?');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe('Какой источник?');
+  expect(calls[0].options.systemPrompt ?? '').not.toContain('блокнот');
+  calls[0].start();calls[0].answer('Уточните вопрос');await tick();
+  send(a,'А сегодня?');
+  expect(calls).toHaveLength(2);
+  calls[1].start();calls[1].answer('Уточните вопрос');await tick();
+  send(a,'Какие поездки сегодня?');
+  sessions.setFastMode(false);
+  sessions.setFastMode(true);
+  send(a,'Откуда?');
+  expect(calls).toHaveLength(3);
+  expect(chatTranscript(db,1)).not.toContain('блокнот');
 });
 
 test('Android v4: чужая вкладка, повтор сообщения, старое согласие и steer не дают доступа', async () => {
@@ -5427,6 +5563,7 @@ test('Сверка поручения после отката и двух зап
   expect(restored.calls).toHaveLength(1);
   const call=restored.calls[0];
   expect(call.options.assignmentCheck).toBe(true);
+  expect(call.options.mcpRole).toBeUndefined();
   expect(call.options.resumeId).toBeNull();
   expect(call.options.mcpUrl).toBeUndefined();
   expect(call.text).toContain('№'+step);
@@ -5921,6 +6058,70 @@ test('Старый отчёт без контроля поручения сох�
   call.start();
   call.answer('NO_REPLY');
   await tick();
+});
+
+test('Android trust: только новый прямой текст с ключом, steer свободного чата и потеря связи',async()=>{
+  const {sessions,calls,db} = setup();
+  const main = sessions.get(1);
+  const android = main.androidActions = new AndroidActions();
+  const phone = () => {};
+  const pc = () => {};
+  const scope = android.connect(phone,'host','phone');
+  android.connect(pc,'host','desktop');
+  const state = {protocol:4,allApps:true,installed:[],trusted:true,turnRevocation:true,remote:true,scope};
+  const {registration} = android.state(phone,state)!;
+  const mcp = dispatcherFor(sessions,1,{android},{reauthorize() {}});
+  const info = () => mcp.execute('android_action',{action:'capabilities'});
+  const request = 'Открой на телефоне каталог';
+  function send(peer:typeof pc, key?:string, text=request, id=crypto.randomUUID(), images:unknown[]=[]) {
+    main.send(text,images,false,false,undefined,[],id,undefined,false,{peer,androidRegistration:key,steer:true});
+  }
+  async function check(available:boolean) {
+    const call = calls.at(-1)!;
+    call.start();
+    expect(await info()).toMatchObject({available});
+    call.answer('done');
+    await tick();
+  }
+  const id = crypto.randomUUID();
+  send(phone,registration,request,id);
+  expect(android.run({action:'capabilities'},undefined,main)).toMatchObject({available:false});
+  await check(true);
+  send(phone,registration,request,id);
+  expect(calls).toHaveLength(1);
+  send(phone);
+  await check(false);
+  send(phone,registration,'Цитата «Открой на телефоне каталог»');
+  await check(false);
+  send(pc,registration);
+  await check(false);
+  const old = android.trustedStatus(pc).registration;
+  android.remove(pc);
+  const reconnect = () => {};
+  android.connect(reconnect,'host','desktop');
+  send(reconnect,old);
+  await check(false);
+  const current = android.trustedStatus(reconnect).registration;
+  send(reconnect,current);
+  await check(true);
+  send(reconnect,current);
+  await check(false);
+  send(phone,registration,request,crypto.randomUUID(),[{type:'image/jpeg',data:'/9j/'}]);
+  await check(false);
+  send(phone,registration);
+  const active = calls.at(-1)!;
+  active.start();
+  expect(await info()).toMatchObject({available:true});
+  send(phone,registration);
+  expect(await info()).toMatchObject({available:false});
+  active.answer('done');
+  await tick();
+  await check(false);
+  send(phone,registration);
+  android.state(phone,{installed:null});
+  android.state(phone,state);
+  await check(false);
+  db.close();
 });
 
 test('сжатие Specialist при нехватке памяти показывает понятную причину без повтора', async () => {

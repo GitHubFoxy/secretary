@@ -1,6 +1,6 @@
 export function createConnection({url, canRequest = () => true, onAttempt, onOpen, onClose, onMessage, WebSocketImpl = WebSocket, schedule = setTimeout, cancel = clearTimeout}) {
   let socket, timer, stopped = false, attempts = 0;
-  let fastRetryAt = 0;
+  let fastRetryAt = 0, probing, recovering = false;
   // Every command gets one answer with its requestId: `reply` or `error`. Unanswered ones fail when the socket closes.
   const waiting = new Map(), late = new Map();
   function failWaiting() {
@@ -13,12 +13,31 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
     if (socket) disconnect();
     clearTimer();
     const current = socket = new WebSocketImpl(url);
-    let opened = false;
+    let opened = false, openedAt;
     onAttempt?.();
-    current.onopen = () => { if (socket !== current || stopped) return; opened = true; attempts = 0; onOpen?.(); };
+    current.onopen = () => { if (socket !== current || stopped) return; opened = true; openedAt = performance.now(); attempts = 0; onOpen?.(); };
     current.onmessage = event => {
       if (socket !== current || stopped) return;
       const message = JSON.parse(event.data);
+      // A durable queue entry or committed user row proves receipt, not execution.
+      if (waiting.size && ((message.type === 'queue' && Array.isArray(message.items)) || (message.type === 'message' && message.message?.kind === 'user'))) {
+        const rows = message.type === 'queue' ? message.items : [message.message];
+        for (const [id, pending] of waiting) {
+          if (!pending.key || pending.session !== message.sessionId ||
+              !rows.some(row => row.clientMessageId === pending.key)) continue;
+          waiting.delete(id);
+          if (pending.timer != null) cancel(pending.timer);
+          pending.resolve({type:'reply', requestId:id});
+        }
+      }
+      if ((message.type === 'sessionDelta' || message.type === 'sessions') && message.committed) {
+        const pending = waiting.get(message.committed);
+        if (pending?.edit) {
+          waiting.delete(message.committed);
+          if (pending.timer != null) cancel(pending.timer);
+          pending.resolve({type:'reply', requestId:message.committed});
+        }
+      }
       if (late.has(message.requestId) && ['reply','error'].includes(message.type)) {
         const callback = late.get(message.requestId);
         late.delete(message.requestId);
@@ -30,7 +49,7 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
       waiting.delete(message.requestId);
       if (answer.timer != null) cancel(answer.timer);
       if (message.type === 'reply') answer.resolve(message);
-      else answer.reject(new Error(message.message));
+      else answer.reject(Object.assign(new Error(message.message), {nodeImagesRejected:message.nodeImagesRejected === true}));
     };
     current.onclose = () => {
       if (socket !== current || stopped) return;
@@ -41,7 +60,11 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
       const now = performance.now();
       const fast = opened && now >= fastRetryAt;
       if (fast) fastRetryAt = now + 10_000;
-      const delay = fast ? 0 : Math.min(2000, 1000 * 2 ** attempts++);
+      // A network handover can reject the first handshake before the new route exists.
+      const stable = opened && now - openedAt >= 1000;
+      const brief = stable || (recovering && !opened);
+      const delay = fast ? 0 : brief ? 250 : Math.min(2000, 1000 * 2 ** attempts++);
+      recovering = fast;
       timer = schedule(connect, delay);
     };
     current.onerror = () => current.close();
@@ -57,6 +80,18 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
   }
   return {
     connect, disconnect,
+    // Returning from airplane mode can leave an OPEN socket whose TCP peer is gone.
+    probe(canRecover) {
+      const current = socket;
+      if (!current || current.readyState !== 1 || probing === current) return;
+      probing = current;
+      this.request({type:'ping'}, 4000).catch(error => {
+        if (error.uncertain && socket === current && canRecover()) {
+          disconnect();
+          connect();
+        }
+      }).finally(() => { if (probing === current) probing = undefined; });
+    },
     get pending() { return waiting.size > 0; },
     confirmSend(sessionId,clientMessageId) {
       for (const [requestId, pending] of waiting) {
@@ -81,7 +116,9 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
         }, timeout) : null;
         const send = command.type==='send' && onLateReply && command.clientMessageId
           ? {id:command.id,key:command.clientMessageId} : null;
-        waiting.set(requestId, {resolve, reject, timer, send});
+        waiting.set(requestId, {resolve, reject, timer, send, session:command.id,
+          edit:command.type === 'visibility' || command.type === 'rename',
+          key:command.type === 'send' && !command.voice ? command.clientMessageId : undefined});
         try { socket.send(JSON.stringify({...command, requestId})); }
         catch (error) {
           waiting.delete(requestId);

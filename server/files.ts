@@ -1,3 +1,5 @@
+import { maxFiles, maxPhotos, fileLimit, photoLimit } from './attachment-limits.js';
+import type { Image } from './images';
 import { copyFile, mkdir, open, rename, rm } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -6,7 +8,7 @@ import { secretaryFolder } from './config';
 
 const maxSize = 100 * 1024 * 1024;
 const fileIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export type FileAttachment = { file: true; id: string; name: string; size: number; type: string };
+export type FileAttachment = { file: true; caption?: string; id: string; name: string; size: number; type: string };
 
 function safeName(name: string) {
   let safe = name.split(/[\\/]/).pop()!.replace(/\.\./g, '').replace(/[\x00-\x1f\x7f]/g, '').trim();
@@ -72,7 +74,7 @@ async function checksum(file:Blob) {
 }
 
 // A file the agent shows the owner is copied, so later edits to the original do not change the chat.
-export async function storeFile(path: string, root = secretaryFolder): Promise<FileAttachment> {
+function describeFile(path: string): FileAttachment {
   const name = safeName(basename(path));
   if ([basename(path), name].some(value => /\.csv$/i.test(value))) {
     throw new Error('Владельцу нельзя отправлять CSV. Покажи таблицу в сообщении.');
@@ -80,15 +82,46 @@ export async function storeFile(path: string, root = secretaryFolder): Promise<F
   let stat;
   try { stat = statSync(path); } catch { throw new Error(`Файл не найден: ${path}`); }
   if (!stat.isFile()) throw new Error(`Это не файл: ${path}`);
-  const file: FileAttachment = { file:true, id:randomUUID(), name, size:stat.size, type:Bun.file(path).type };
-  await mkdir(join(root, 'files', file.id), { recursive:true });
-  await copyFile(path, filePath(file, root));
-  return file;
+  return { file:true, id:randomUUID(), name, size:stat.size, type:Bun.file(path).type };
 }
 
-export function validateFiles(value: unknown, root = secretaryFolder): FileAttachment[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 4) throw new Error('Можно прикрепить не более 4 файлов');
+export async function storeFiles(items: {path:string; caption?:string}[], photosOnly:boolean, root = secretaryFolder) {
+  const files = items.map(({path, caption}) => {
+    const file = describeFile(path);
+    if (photosOnly && !file.type.startsWith('image/')) throw Error('В альбом можно добавить только изображения');
+    if (caption) file.caption = caption;
+    return file;
+  });
+  const created: string[] = [];
+  try {
+    await mkdir(join(root,'files'), {recursive:true});
+    for (const [index,file] of files.entries()) {
+      const dir = join(root,'files',file.id);
+      await mkdir(dir);
+      created.push(dir);
+      await copyFile(items[index].path, filePath(file,root));
+    }
+    return files;
+  } catch (error) {
+    await Promise.all(created.map(dir => rm(dir,{recursive:true,force:true})));
+    throw error;
+  }
+}
+
+export function validateFiles(value: unknown, root = secretaryFolder, images: Image[] = []): FileAttachment[] {
+  if (value === undefined) value = [];
+  if (!Array.isArray(value) || value.length > maxPhotos) throw new Error(photoLimit);
+  const photos = images.filter(image => !image.video);
+  const originals = new Set(photos.map(image => image.originalId).filter(Boolean));
+  // Кадры одного видео считаются одним вложением, даже без оригинала.
+  const videos = new Set(images.filter(image => image.video).map(image => image.originalId));
+  let others = videos.size;
+  for (const file of value) {
+    if (file?.id && videos.delete(file.id)) continue;
+    if (typeof file?.type === 'string' && file.type.startsWith('image/') && originals.delete(file.id)) continue;
+    others++;
+  }
+  if (others && photos.length + others > maxFiles) throw new Error(fileLimit);
   return value.map(file => {
     if (!file || file.file !== true || typeof file.id !== 'string' || !fileIdPattern.test(file.id) || typeof file.name !== 'string' || safeName(file.name) !== file.name || typeof file.type !== 'string' || file.type.length > 255 || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > maxSize) throw new Error('Некорректное вложение');
     let stat;
@@ -100,7 +133,7 @@ export function validateFiles(value: unknown, root = secretaryFolder): FileAttac
 
 // Картинки и видео открываются в браузере, остальное скачивается: загруженный HTML или SVG
 // не должен исполняться на адресе приложения, где есть вход.
-export async function fileResponse(id: string, encodedName: string, download = false, root = secretaryFolder, preview = false): Promise<Response | null> {
+export async function fileResponse(id: string, encodedName: string, download = false, root = secretaryFolder, preview = false, range?: string | null): Promise<Response | null> {
   let name: string;
   try { name = decodeURIComponent(encodedName); } catch { return null; }
   if (!fileIdPattern.test(id) || safeName(name) !== name) return null;
@@ -112,5 +145,16 @@ export async function fileResponse(id: string, encodedName: string, download = f
   }
   const inline = !download && /^(image\/(?!svg)|video\/|audio\/)/.test(file.type);
   const disposition = inline ? 'inline' : `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
-  return new Response(file, { headers: { 'Content-Type': file.type, 'Content-Disposition': disposition, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+  const headers = new Headers({'Content-Type': file.type, 'Content-Disposition': disposition, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges':'bytes'});
+  const match = range?.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match || (!match[1] && !match[2])) return new Response(file, {headers});
+  const size = file.size;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (start > end) {
+    headers.set('Content-Range', `bytes */${size}`);
+    return new Response(null, {status:416, headers});
+  }
+  headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
+  return new Response(file.slice(start, end + 1), {status:206, headers});
 }

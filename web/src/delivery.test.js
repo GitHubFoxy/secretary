@@ -43,14 +43,17 @@ test('повтор после потерянного ACK использует т
   const delivery = createDelivery({request: async command => {
     commands.push(command);
     if (commands.length === 1) throw Object.assign(new Error('lost'), {disconnected:true});
-  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:'original'})}; }, onChange: () => {}, revoke: () => {}, supportsReceipts: () => true});
+  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:options.body.name})}; }, onChange: () => {}, revoke: () => {}, supportsReceipts: () => true});
   const id = crypto.randomUUID();
-  await delivery.send({id, sessionId:1, text:'задача', images:[{ready:Promise.resolve({file:{name:'a'}, frames:[]})}]});
+  const frames = Array.from({length:20}, (_, i) => ({type:'image/webp', data:String(i)}));
+  const images = frames.map(frame => ({ready:Promise.resolve({file:{name:frame.data}, frames:[frame]})}));
+  await delivery.send({id, sessionId:1, text:'задача', images});
   await delivery.retry(id);
   expect(commands).toHaveLength(2);
   expect(commands[0]).toEqual(commands[1]);
   expect(commands[0].clientMessageId).toBe(id);
-  expect(uploads).toHaveLength(1);
+  expect(uploads).toHaveLength(20);
+  expect(commands[0].images).toEqual(frames.map(frame => ({...frame, originalId:frame.data})));
 });
 
 test('голос и обычные сообщения проходят одну очередь отправки', async () => {
@@ -268,6 +271,43 @@ test('подпись не пропускает распознавание ком
   expect(sent[0]).toMatchObject({text:'[Голосовое 0:02] План\n\nЗдесь вход', images:[{data:'red', originalId:'marked'}]});
 });
 
+test('discard aborts active uploads without sending, reviving the row or blocking the next item', async () => {
+  let signal, rows;
+  const started = Promise.withResolvers();
+  const calls = [];
+  const delivery = createDelivery({
+    onChange:items => rows = items,
+    request:async cmd => calls.push(cmd.clientMessageId),
+    fetch:(_, opts) => new Promise((_,reject) => {
+      signal = opts.signal;
+      signal.addEventListener('abort', () => reject(signal.reason));
+      started.resolve();
+    }),
+  });
+  const image = {ready:Promise.resolve({file:{name:'example.mp4'},frames:[]})};
+  const upload = delivery.send({sessionId:1,id:'clip',images:[image]});
+  await started.promise;
+  delivery.discard('clip');
+  expect(signal.aborted).toBe(true);
+  await upload;
+  expect(rows).toEqual([]);
+  await delivery.send({sessionId:1,id:'next',images:[],text:'OK'});
+  expect(calls).toEqual(['next']);
+});
+
+test('discard while decoding does not hold up the next message or upload late frames', async () => {
+  const calls = [], frame = Promise.withResolvers();
+  const delivery = createDelivery({onChange:() => {}, request:async cmd => calls.push(cmd.clientMessageId),
+    fetch:async () => calls.push('upload')});
+  const first = delivery.send({sessionId:1,id:'a',images:[{ready:frame.promise}]});
+  delivery.discard('a');
+  await delivery.send({sessionId:1,id:'b',images:[],text:'OK'});
+  await first;
+  frame.resolve({file:{name:'late'},frames:[]});
+  await new Promise(setImmediate);
+  expect(calls).toEqual(['b']);
+});
+
 test('удалённый чат получает кадры без загрузки оригиналов, в том числе при повторе', async () => {
   const commands = [], uploads = [];
   const delivery = createDelivery({request: async command => {
@@ -283,6 +323,49 @@ test('удалённый чат получает кадры без загруз�
   for (const command of commands) {
     expect(command.images).toEqual(frames);
     expect(command.files).toEqual([]);
+  }
+});
+
+for (const remote of [false, true]) test(`слишком большой набор фото можно вернуть с подписью без загрузок (remote=${remote})`, async () => {
+  const commands = [];
+  let pending;
+  const delivery = createDelivery({fetch: url => commands.push(url), request: command => commands.push(command), onChange: items => pending = items});
+  const data = 'A'.repeat(1600000);
+  const images = Array.from({length:20}, () => ({ready:Promise.resolve({file:{name:'a.png'}, frames:[{type:'image/webp', data}]})}));
+  await delivery.send({id:'big', sessionId:5, text:'подпись', images, remote});
+  expect(commands).toHaveLength(0);
+  expect(pending[0].error).toContain('29 МБ');
+  const draft = delivery.restore('big');
+  expect(draft.images).toHaveLength(20);
+  expect(draft.text).toBe('подпись');
+});
+
+test('после обрыва только явный отказ Node после проверки квитанции разрешает вернуть фото', async () => {
+  for (const nodeImagesRejected of [false, true]) {
+    const commands = [], lost = Promise.withResolvers();
+    const delivery = createDelivery({supportsReceipts:() => true, onChange:() => {},
+      request:async command => {
+        commands.push(command);
+        if (commands.length === 1) {
+          delivery.setReady(false);
+          lost.resolve();
+          throw Object.assign(Error(), {disconnected:true});
+        }
+        throw Object.assign(Error('Лимит 4'), {nodeImagesRejected});
+      }});
+    const id = crypto.randomUUID();
+    const images = Array.from({length:20}, (_,i) => ({ready:Promise.resolve({frames:[{data:String(i)}]})}));
+    const pending = delivery.send({id, sessionId:1, remote:true, images, text:'подпись'});
+    await lost.promise;
+    await Bun.sleep(0);
+    delivery.setReady(true);
+    await pending;
+    expect(commands).toEqual([commands[0], commands[0]]);
+    const draft = delivery.restore(id);
+    if (nodeImagesRejected) {
+      expect(draft.text).toBe('подпись');
+      expect(draft.images).toHaveLength(20);
+    } else expect(draft).toBeUndefined();
   }
 });
 
@@ -829,4 +912,16 @@ test('после reload исчерпание проверок видно тол�
     if(descriptor) Object.defineProperty(globalThis,'localStorage',descriptor);
     else delete globalThis.localStorage;
   }
+});
+
+test('смена сокета до первого dispatch удаляет разрешение телефона', async()=>{
+  const frames=[], prepared=Promise.withResolvers();
+  const client=createDelivery({request:async frame=>frames.push(frame)});
+  const pending=client.submit(1,'id',()=>prepared.promise,null,{androidRegistration:'old'});
+  client.setReady(false);
+  client.setReady(true);
+  prepared.resolve({text:'Открой на телефоне'});
+  await pending;
+  expect(frames).toHaveLength(1);
+  expect(frames[0].androidRegistration).toBeUndefined();
 });

@@ -7,6 +7,7 @@ import { indexEvent, prepareSearch } from './search';
 export { recall } from './search';
 import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { maxEventRowid, eventRows, eventSessionIds, parseEventRow, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
 
 export function migrateDatabase(source: string, destination: string) {
   if (!existsSync(source) || existsSync(destination)) return;
@@ -78,6 +79,29 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS switch_decisions(uuid TEXT PRIMARY KEY COLLATE NOCASE, intent TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS subscription_wait(scope TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS switch_pending(session INTEGER PRIMARY KEY, queue_id INTEGER UNIQUE NOT NULL, data TEXT NOT NULL)');
+  db.run(`CREATE TABLE IF NOT EXISTS knowledge_grants (
+    specialist INTEGER NOT NULL, key TEXT NOT NULL, zone TEXT NOT NULL, questions TEXT,
+    revision INTEGER NOT NULL DEFAULT 0, publication TEXT, PRIMARY KEY(specialist,key)
+  )`);
+  addColumn('knowledge_grants','labels TEXT');
+  db.run('CREATE TABLE IF NOT EXISTS knowledge_epoch (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL)');
+  db.run('INSERT OR IGNORE INTO knowledge_epoch VALUES (1,0)');
+  for (const action of ['INSERT','UPDATE OF questions','DELETE']) {
+    db.run(`CREATE TRIGGER IF NOT EXISTS knowledge_version_${action.split(' ')[0]} AFTER ${action} ON knowledge_grants
+      BEGIN UPDATE knowledge_epoch SET version=version+1; END`);
+  }
+  db.run(`CREATE TRIGGER IF NOT EXISTS clear_knowledge_labels AFTER UPDATE OF questions ON knowledge_grants
+    WHEN NEW.questions IS NULL BEGIN
+      UPDATE knowledge_grants SET labels=NULL WHERE specialist=NEW.specialist AND key=NEW.key;
+    END`);
+  db.run(`CREATE TRIGGER IF NOT EXISTS drop_knowledge AFTER DELETE ON sessions BEGIN
+    DELETE FROM knowledge_grants WHERE specialist=OLD.id;
+  END`);
+  db.run(`CREATE TRIGGER IF NOT EXISTS revoke_knowledge AFTER UPDATE OF folder,parent_id,node_id,hidden,orphaned_worker ON sessions
+    WHEN NEW.hidden OR NEW.orphaned_worker OR OLD.folder IS NOT NEW.folder OR
+         OLD.parent_id IS NOT NEW.parent_id OR OLD.node_id IS NOT NEW.node_id
+    BEGIN UPDATE knowledge_grants SET questions=NULL,publication=NULL,revision=revision+1
+      WHERE specialist=OLD.id AND questions IS NOT NULL; END`);
   db.run('CREATE TABLE IF NOT EXISTS owner_settings (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
@@ -104,16 +128,18 @@ export function openDatabase(path: string) {
       role TEXT NOT NULL, text TEXT NOT NULL,
       PRIMARY KEY (session_id, call_id, event_id)
     ) WITHOUT ROWID`);
-    const rows = db.query<{rowid:number; session_id:number; json:string}, []>(
-      "SELECT rowid, session_id, json FROM events WHERE json_extract(json, '$.callId') IS NOT NULL");
-    for (const row of rows.iterate()) saveCallTurn(db, row.session_id, row.rowid, JSON.parse(row.json));
+    for (const sessionId of eventSessionIds(db)) for (const row of eventRows(db, sessionId)) {
+      const event = parseEventRow(row);
+      if (event && typeof event === 'object' && 'callId' in event) saveCallTurn(db, row.session_id, row.rowid, event);
+    }
     db.run('DROP INDEX IF EXISTS events_call');
   })();
   db.run('CREATE TABLE IF NOT EXISTS reply_host (id INTEGER PRIMARY KEY CHECK(id = 1), uuid TEXT NOT NULL)');
   db.query('INSERT OR IGNORE INTO reply_host VALUES (1, ?)').run(randomUUID());
   // Only pre-upgrade events can qualify as untagged historical replies.
   db.run('CREATE TABLE IF NOT EXISTS owner_chat_migration (id INTEGER PRIMARY KEY CHECK(id=1), through_cursor INTEGER NOT NULL)');
-  db.run('INSERT OR IGNORE INTO owner_chat_migration SELECT 1, coalesce(max(rowid),0) FROM events');
+  if (!db.query('SELECT 1 FROM owner_chat_migration WHERE id=1').get())
+    db.run('INSERT OR IGNORE INTO owner_chat_migration VALUES (1, ?)', [maxEventRowid(db, 1)]);
   db.run('CREATE TABLE IF NOT EXISTS secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
   // Existing rows belong exclusively to Secretary. No replay of historical thread events.
   addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
@@ -146,13 +172,8 @@ export function openDatabase(path: string) {
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
   // Legacy call replies still advance Android's cursor, but have no message to read in chat.
   db.run('CREATE INDEX IF NOT EXISTS call_turns_by_event ON call_turns(session_id, event_id)');
-  db.run(`CREATE TEMP VIEW chat_replies AS
-    SELECT r.* FROM secretary_replies r WHERE NOT EXISTS (
-      SELECT 1 FROM call_turns c WHERE c.session_id = r.session_id AND c.event_id = r.cursor
-    ) AND NOT EXISTS (
-      SELECT 1 FROM events e WHERE e.rowid = r.cursor AND e.session_id = r.session_id
-        AND json_extract(e.json, '$.callId') IS NOT NULL
-    )`);
+  upgradeEventArchiveSchema(db);
+  refreshChatRepliesView(db);
   db.run(`CREATE TRIGGER IF NOT EXISTS delete_reply AFTER DELETE ON events BEGIN
     DELETE FROM secretary_replies WHERE cursor = OLD.rowid;
   END`);

@@ -35,7 +35,7 @@ Svelte 5 + Vite + Tailwind, без SvelteKit, код на JavaScript. Клиен
 
 Android-приложение — оболочка Capacitor, которая загружает `https://app.scrtrbot.ru` ([ADR 0004](adr/0004-capacitor-loads-the-site.md)). Поэтому новая версия интерфейса доходит до телефона без переустановки: `bun run --cwd web build` публикует сборку, а открытые клиенты проверяют `build-version.json` и перезагружаются, когда пользователь ничего не набирает. Нативная часть (`MainActivity.kt`) нужна для роли системного помощника: приложение открывается удержанием кнопки Power.
 
-[Действия Android](android-actions.md) используют один обработчик `AndroidActions` для быстрых команд и инструмента MCP `android_action`. Доступ включается отдельно для каждого соединения.
+[Действия Android](android-actions.md) используют один обработчик `AndroidActions` для быстрых команд и инструмента MCP `android_action`. Разовая регистрация привязана к соединению. При явном выборе постоянного доверия телефон повторно регистрируется после проверки Host и авторизации. Право выполнять действия ограничено конкретным ходом.
 
 ### Сервер (`server/`)
 
@@ -59,7 +59,7 @@ Android-приложение — оболочка Capacitor, которая за
 SQLite в `server/secretary.sqlite`:
 
 - `sessions` — Session: harness, модель, reasoning, папка, id сессии harness для resume, статус, родитель, имя, скрыта ли.
-- `events` — сырые события harness как есть, плюс события самого Secretary (`user`, `status`, `error`, `cancelled`, `delivery_uncertain`). Агенты читают их через MCP `read`, браузер — через `chat.ts`.
+- `events` — сырые события harness как есть, плюс события самого Secretary (`user`, `status`, `error`, `cancelled`, `delivery_uncertain`). Агенты читают их через MCP `read`, браузер — через `chat.ts`. Старые события можно явно перенести в сжатый архив по сессиям; серверные SQL-потребители читают live-строки и архив вместе, см. [sqlite-archive.md](sqlite-archive.md).
 - `pending_messages` — очередь сообщений, которые ещё не ушли в ход. Она переживает перезапуск.
 
 Коды сопряжения и токены устройств лежат отдельно, в `~/.secretary/auth.sqlite`.

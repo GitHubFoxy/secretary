@@ -15,7 +15,7 @@ const labels = {
   query: 'Поисковый запрос', limit: 'Количество сообщений', hidden: 'Только скрытые',
   cron: 'Повторять (cron, время сервера)', at: 'Однократно (ISO 8601 с часовым поясом)',
   title: 'Заголовок', content: 'Содержание', body: 'Текст заметки', name: 'Название',
-  path: 'Путь к файлу', caption: 'Подпись', note_id: 'Номер заметки',
+  path: 'Путь к файлу', albumId: 'Серия фотографий', caption: 'Подпись', note_id: 'Номер заметки',
 };
 
 const secret = /secret(?!ary)|password|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|bearer\s+|sk-[\w-]{12,}/i;
