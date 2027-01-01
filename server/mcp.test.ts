@@ -1,3 +1,4 @@
+import { canDispatch, reconcileAssignments } from './assignment-watch';
 import { AndroidActions } from './android';
 import { chatPage } from './chat';
 import * as knowledge from './knowledge';
@@ -3608,4 +3609,228 @@ test('Specialist с Host создаёт Worker в VM и продолжает п�
   expect(result.isError).not.toBe(true);
   expect(sessions.get(result.data.id).info).toMatchObject({node_id:vm.id,folder:'/workspace',parent_id:parent.id});
   expect((await callTool(parent.id,'send',{id:result.data.id,message:'ps'})).isError).not.toBe(true);
+});
+
+for (const busy of [false, true]) test(busy
+  ? 'HTTP MCP: четыре отчёта исходного запроса после ACK нового ввода владельца в том же ходе'
+  : 'HTTP MCP: пять защищённых отчётов приходят ровно один раз до финала Secretary', async () => {
+  const {server, sessions, calls, db, callTool} = setup();
+  servers.push(server);
+  const secretary = sessions.get(1);
+  secretary.send('MAIN', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+  calls[0].start();
+  const root = secretary.requestSource!;
+  const count = busy ? 4 : 5;
+  const ownerAck = Promise.withResolvers<'accepted'>();
+  const live: string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    live.push(text);
+    if (busy && text === 'OWNER-PRIVATE') return ownerAck.promise;
+    return 'accepted';
+  });
+  const steps: number[] = [];
+  for (let i = 1; i <= count; i++) {
+    const task = {...creationRequest(), name:'S'+i};
+    const result = await callTool(1, 'send', task);
+    expect(result.isError).toBe(false);
+    const {id, queueId} = result.data;
+    calls[i].start();
+    expect((await callTool(1, 'send', task)).data).toMatchObject({id, queueId});
+    expect(db.query('SELECT root,owner FROM assignment_watch WHERE step=?').values(queueId)).toEqual([[root,id]]);
+    steps.push(queueId);
+  }
+  const leaked: string[] = [];
+  for (const specialist of calls.slice(1)) {
+    specialist.options.onSteer!(async (text, dispatch) => {
+      dispatch();
+      leaked.push(text);
+      return 'accepted';
+    });
+  }
+  const owner = busy ? secretary.send('OWNER-PRIVATE', [], false, false, undefined, [],
+    crypto.randomUUID(), undefined, false, {steer:true}) : root;
+  if (busy) await Bun.sleep(0);
+  for (let i = 1; i <= count; i++) {
+    calls[i].answer('RESULT-'+i);
+    await Bun.sleep(0);
+  }
+  const receipts = db.query(`SELECT parent,turn_id,state FROM request_steps
+    WHERE session=1 AND kind='report' ORDER BY parent`);
+  expect(receipts.values().map(row => row[0])).toEqual(steps);
+  if (busy) {
+    ownerAck.resolve('accepted');
+    expect(live).toEqual(['OWNER-PRIVATE']);
+    expect(receipts.values()).toEqual(steps.map(step => [step,null,'queued']));
+    await Bun.sleep(0);
+    expect(db.query("SELECT id,turn_id FROM request_steps WHERE kind='request' AND state='accepted' ORDER BY id").values())
+      .toEqual([[root,root],[owner,root]]);
+  }
+  const reports = live.slice(busy ? 1 : 0);
+  expect(reports).toHaveLength(count);
+  expect(reports.join('')).not.toContain('OWNER-PRIVATE');
+  expect(leaked).toEqual([]);
+  reports.forEach((text,i) => expect(text.match(/RESULT-\d+/g)).toEqual(['RESULT-'+(i+1)]));
+  expect(receipts.values()).toEqual(steps.map(step => [step,root,'accepted']));
+  expect(db.query(`SELECT w.step FROM assignment_watch w
+    JOIN request_steps s ON s.id=w.step AND s.session=w.owner
+    WHERE w.root=? AND w.phase='review' AND s.state='reported' ORDER BY w.step`).values(root))
+    .toEqual(steps.map(step => [step]));
+  expect(secretary.requestSource).toBe(owner);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  calls[0].answer('DONE');
+  await Bun.sleep(0);
+  expect(calls).toHaveLength(count+1);
+  expect(live).toHaveLength(count + Number(busy));
+  expect(secretary.queue.list()).toHaveLength(0);
+  expect(receipts.values()).toEqual(steps.map(step => [step,root,'reported']));
+});
+
+for (const scenario of ['steer', 'follow_up', 'verified'] as const) test(
+  'HTTP MCP: учёт поручения после отчёта в активном ходе — '+scenario, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-watch-'));
+    const open = () => setup(dir, undefined, undefined, undefined, [], undefined, join(dir, 'state.db'));
+    let env = open();
+    try {
+      const {sessions, calls, db, callTool} = env;
+      const secretary = sessions.get(1);
+      const specialist = await sessions.create({folder:dir, parentId:1, harness:'codex', model:'test', reasoning:null});
+      const owner = (text:string) => secretary.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+      owner('MAIN');
+      calls[0].start();
+      const root = secretary.requestSource!;
+      const live:string[] = [];
+      calls[0].options.onSteer!(async (text, dispatch) => {
+        dispatch();
+        live.push(text);
+        return 'accepted';
+      });
+      const send = async (mode:string, message:string, index:number) => {
+        const args = {id:specialist.id, message, mode, clientMessageId:crypto.randomUUID()};
+        const result = await callTool(1, 'send', args);
+        expect(result.isError).toBe(false);
+        const step = result.data.queueId;
+        calls[index].start();
+        expect((await callTool(1, 'send', args)).data).toMatchObject({queueId:step,delivery:'accepted'});
+        calls[index].answer('RESULT-'+index);
+        await Bun.sleep(0);
+        expect(live).toHaveLength(index);
+        expect(live[index-1]).toContain('RESULT-'+index);
+        return step;
+      };
+      const first = await send('follow_up', 'TASK', 1);
+      const independent = scenario === 'follow_up';
+      const last = independent ? await send('follow_up', 'NEW TASK', 2) : await send('steer', 'CONTINUE TASK', 2);
+      calls[0].answer('DONE');
+      await Bun.sleep(0);
+      expect(db.query("SELECT parent,turn_id,state FROM request_steps WHERE kind='report' ORDER BY id").values())
+        .toEqual([[first,root,'reported'],[last,root,'reported']]);
+      const watches = () => env.db.query('SELECT task,step,root,owner,phase FROM assignment_watch ORDER BY task').values();
+      const before = watches();
+      if (scenario === 'verified') {
+        owner('Проверено по просьбе №'+root);
+        calls[3].start();
+        calls[3].answer('DONE');
+        await Bun.sleep(0);
+        expect(db.query('SELECT verified IS NOT NULL FROM request_steps WHERE id=?').values(root)).toEqual([[1]]);
+      }
+      const due = Date.now()+120000;
+      reconcileAssignments(sessions, Date.now());
+      await Bun.sleep(0);
+      expect(calls).toHaveLength(scenario === 'verified' ? 4 : 3);
+      env.server.stop(true);
+      db.close();
+      env = open();
+      env.sessions.resumePending();
+      await Bun.sleep(0);
+      expect(env.calls).toHaveLength(0);
+      expect(watches()).toEqual(before);
+      reconcileAssignments(env.sessions, due);
+      reconcileAssignments(env.sessions, due);
+      await Bun.sleep(0);
+      if (scenario === 'verified') {
+        expect(env.calls).toHaveLength(0);
+        return;
+      }
+      expect(env.calls).toHaveLength(1);
+      expect(env.calls[0].options.assignmentCheck).toBe(true);
+      const checked = env.db.query('SELECT task FROM assignment_watch WHERE attempts>0 ORDER BY task').values();
+      env.calls[0].start();
+      env.calls[0].answer('NO_REPLY');
+      await Bun.sleep(0);
+      const row = (task:number, step:number) => [task,step,root,specialist.id,'review'];
+      expect({before,checked}).toEqual({
+        before: independent ? [row(first,first),row(last,last)] : [row(first,last)],
+        checked: [[first]],
+      });
+    } finally {
+      env.server.stop(true);
+      env.db.close();
+      await rm(dir, {recursive:true, force:true});
+    }
+  });
+
+test('HTTP MCP: заблокированный шаг сообщает причину до финала без разрешения на повтор после рестарта', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-blocked-'));
+  const open = () => setup(dir, undefined, undefined, undefined, [], undefined, join(dir, 'state.db'));
+  let env = open();
+  try {
+    const {calls, sessions, db, callTool} = env;
+    const secretary = sessions.get(1);
+    secretary.send('MAIN', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+    calls[0].start();
+    const root = secretary.requestSource!;
+    const live: string[] = [];
+    calls[0].options.onSteer!(async (text, dispatch) => {
+      dispatch();
+      live.push(text);
+      return 'accepted';
+    });
+    const child = await sessions.create({folder:dir, parentId:1, harness:'codex', model:'test', reasoning:null});
+    const result = await callTool(1, 'send', {id:child.id, mode:'follow_up', message:'TASK', clientMessageId:crypto.randomUUID()});
+    expect(result.isError).toBe(false);
+    const step = result.data.queueId;
+    const reason = 'Нет доступа, нужно подтверждение';
+    calls[1].start();
+    calls[1].answer(reason);
+    await Bun.sleep(0);
+
+    const blocked = () => {
+      expect(env.db.query('SELECT root,step,owner,phase,attempts FROM assignment_watch WHERE task=?')
+        .values(step)).toEqual([[root,step,child.id,'blocked',0]]);
+      expect(canDispatch(env.db, child.id, step, step)).toBe(false);
+    };
+    blocked();
+    const receipts = () => env.db.query("SELECT turn_id,state FROM request_steps WHERE session=1 AND kind='report' AND parent=?").values(step);
+    const beforeFinal = {messages:live.slice(), receipts:receipts()};
+    expect(calls[0].options.interrupt.aborted).toBe(false);
+    calls[0].answer('DONE');
+    await Bun.sleep(0);
+    expect(calls).toHaveLength(2);
+    env.server.stop(true);
+    db.close();
+
+    env = open();
+    env.sessions.resumePending();
+    await Bun.sleep(0);
+    for (const delay of [120000, 1200000]) {
+      reconcileAssignments(env.sessions, Date.now()+delay);
+      await Bun.sleep(0);
+      blocked();
+      expect(env.calls).toHaveLength(0);
+    }
+    const afterRestart = receipts();
+    env.sessions.get(1).send('Продолжить поручение №'+step, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+    env.calls[0].start();
+    expect(canDispatch(env.db, child.id, step, step)).toBe(true);
+    env.calls[0].answer('DONE');
+    await Bun.sleep(0);
+    expect(beforeFinal).toEqual({messages:[expect.stringContaining(reason)], receipts:[[root,'accepted']]});
+    expect(live).toEqual(beforeFinal.messages);
+    expect(afterRestart).toEqual([[root,'reported']]);
+  } finally {
+    env.server.stop(true);
+    env.db.close();
+    await rm(dir, {recursive:true, force:true});
+  }
 });
