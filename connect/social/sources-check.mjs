@@ -1,7 +1,7 @@
 // Exercise shipped Connect UI and source handler. All browser traffic terminates here.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {sources} from './sources.js';
+import {sources} from '../../server/social/sources.js';
 const {chromium} = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const origin = 'https://host.invalid';
 const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium',

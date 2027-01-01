@@ -1,6 +1,6 @@
 // Local Chromium, pipe transport, synthetic routes only.
 import assert from 'node:assert/strict';
-import {youtubeHistory} from './youtube.js';
+import {youtubeHistory} from '../../server/social/youtube.js';
 const {chromium}=await import(process.env.PLAYWRIGHT || 'playwright-core');
 const browser=await chromium.launch({executablePath:'/usr/bin/chromium',
   args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});

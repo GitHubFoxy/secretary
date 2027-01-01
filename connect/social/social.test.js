@@ -1,8 +1,8 @@
-import {sources} from './sources.js';
+import {sources} from '../../server/social/sources.js';
 import {test,expect} from 'bun:test';
 import {createHash} from 'node:crypto';
-import {youtubeHistory} from './youtube';
-import {xBookmarks} from './x';
+import {youtubeHistory} from '../../server/social/youtube.js';
+import {xBookmarks} from '../../server/social/x.js';
 
 const redirectUri='https://callback.invalid/complete';
 function setup(allowFreeRead) {
