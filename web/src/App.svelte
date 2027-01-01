@@ -26,6 +26,7 @@
   import { keyboardInset } from './viewport.js';
   import { machineLabel } from './nodes.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
+  import { workingAgents } from './top-bar-status.js';
   import TopBar from './components/TopBar.svelte';
   import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
   import UserTodo from './components/UserTodo.svelte';
@@ -681,7 +682,7 @@
   let workingSheet, sheetOpen = false, editorOpen = false, messageList;
   let returnToChat = resumed?.back && {...resumed.back, reportState:new Map(resumed.back.reportState)};
   let reportState = new Map(resumed?.reports);
-  $: working = sessions.filter(s => !s.secretary && s.status === 'running');
+  $: working = workingAgents(sessions);
   function openWorkingThread(id) {
     if (selected === id) return;
     if (current?.secretary && historyLoaded) {
@@ -1514,6 +1515,7 @@
       onmachine={machineVisible ? () => machineOpen = true : undefined}
       {ready}
       status={current?.status}
+      {experimentalMode} {sessionsReceived}
       {connected} {reconnecting}
       onmenu={() => (drawerOpen = true)}
       oncall={sessions.some(s => s.secretary) ? openVoiceMode : null} calling={voiceMode}
