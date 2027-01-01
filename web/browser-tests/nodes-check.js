@@ -79,7 +79,11 @@ for (const mobile of [false, true]) {
     assert.equal(create.nodeId, machine.id);
     assert.equal(create.folder, '/home/dev/project');
     assert.equal(create.harness, 'codex');
-    assert(await button('Прикрепить').isDisabled());
+    // Remote Codex can prepare images offline. Only dispatch requires a live Node.
+    await activate(button('Прикрепить'));
+    await page.getByText('Фото', {exact:true}).waitFor();
+    assert.equal(await page.getByText('Файл', {exact:true}).count(), 0);
+    await page.keyboard.press('Escape');
     await page.locator('textarea').fill('offline test');
     if (mobile) await button(/^Отправить$/).tap();
     else await page.locator('textarea').press('Enter');
