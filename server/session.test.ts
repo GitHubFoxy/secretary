@@ -6239,3 +6239,65 @@ test('сжатие Specialist при нехватке памяти показы�
   expect(chatPage(db,s.id).messages.filter(m=>m.kind === 'error')).toMatchObject([{resourceNotice:true}]);
   expect(calls).toHaveLength(2);
 });
+
+test('Стоп: 19 запоздалых кликов по первому ходу не отменяют очередь при запуске следующих',async()=>{
+  const {sessions,calls,db}=setup();
+  const s=sessions.get(1);
+  s.send('LONG'); calls[0].start();
+  const target=sessions.list().find(row=>row.id===s.id)!.interruptTarget;
+  expect(target).toBeString();
+  const ids=Array.from({length:19},(_,i)=>i%2
+    ? s.enqueueReport('report '+i).id
+    : s.sendDelegated('task '+i,'follow_up',crypto.randomUUID()).queueId);
+  expect(s.interrupt('first',target)).toBe(true);
+  expect(s.interrupt('repeat',target)).toBe(false);
+  calls[0].end(false); await tick();
+  const order=[...ids.filter((_,i)=>!(i%2)),...ids.filter((_,i)=>i%2)];
+  for(const [i,id] of order.entries()){
+    const next=calls[i+1];
+    expect(s.interrupt('late-'+i,target)).toBe(false);
+    expect(next.options.interrupt.aborted).toBe(false);
+    expect(s.deliveryStatus(id)).toBe('dispatching');
+    next.start();
+    expect(s.deliveryStatus(id)).toBe('accepted');
+    next.answer('NO_REPLY'); await tick();
+  }
+  expect(calls).toHaveLength(20);
+  expect(s.events().filter(e=>e.type==='user' && ids.includes(e.queueId)).map(e=>e.queueId)).toEqual(order);
+  expect(pending(db)).toBe(0);
+});
+
+test('Стоп: явная отмена очищает очередь и не возобновляет задания после перезапуска',async()=>{
+  const {sessions,calls,db}=setup();
+  const s=sessions.get(1);
+  s.send('LONG'); calls[0].start();
+  const key=crypto.randomUUID();
+  const job=s.sendDelegated('task','follow_up',key);
+  const report=s.enqueueReport('report');
+  sessions.stop(1);
+  calls[0].end(false); await tick();
+  const restored=setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  const again=restored.sessions.get(1);
+  expect(again.sendDelegated('task','follow_up',key)).toEqual({...job,delivery:'cancelled'});
+  expect(again.deliveryStatus(report.id)).toBe('cancelled');
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+});
+
+test('Стоп: срочная смена хода обновляет цель даже без промежуточного idle', async()=>{
+  const {sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('first'); calls[0].start();
+  const old=s.interruptTarget;
+  s.send('urgent',[],true);
+  calls[0].end(false); await tick();
+  const current=sessions.list().find(row=>row.id===1)!.interruptTarget;
+  expect(current).toBeString();
+  expect(current).not.toBe(old);
+  expect(s.interrupt('old',old)).toBe(false);
+  calls[1].start();
+  expect(s.interrupt('fresh',current)).toBe(true);
+  expect(calls[1].options.interrupt.aborted).toBe(true);
+  calls[1].end(false); await tick();
+});

@@ -16,7 +16,7 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // Статус может измениться между двумя нажатиями Enter. Прерывание требует явного выбора.
-  let { oneditor, recordingActive = $bindable(false), remote = false, secretary = false, nodeImageLimit, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
+  let { oneditor, recordingActive = $bindable(false), remote = false, secretary = false, nodeImageLimit, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, interruptTarget, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
   let canSend = $derived(!!value.trim() || images.length > 0 || !!comment);
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
@@ -500,14 +500,17 @@
       class="max-h-40 min-h-10 min-w-0 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-base text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
     ></textarea>
     {#if running && !canSend}
-      <button
-        type="button"
-        class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-red-700 text-white transition-colors hover:bg-red-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400 disabled:cursor-not-allowed disabled:opacity-30"
-        disabled={stopDisabled}
-        aria-label="Остановить текущий ход"
-        title="Остановить текущий ход"
-        onclick={() => track(oninterrupt())}
-      ><Icon name="stop" class="size-5" /></button>
+      <!-- A press begun on the old turn must not click the new turn on release. -->
+      {#key interruptTarget}
+        <button
+          type="button"
+          class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-red-700 text-white transition-colors hover:bg-red-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400 aria-disabled:cursor-not-allowed aria-disabled:opacity-30"
+          aria-disabled={stopDisabled}
+          aria-label="Остановить текущий ход"
+          title="Остановить текущий ход"
+          onclick={() => track(oninterrupt())}
+        ><Icon name="stop" class="size-5" /></button>
+      {/key}
     {/if}
     {#if running && !comment && !finishing && (value.trim() || images.length)}
       <button
