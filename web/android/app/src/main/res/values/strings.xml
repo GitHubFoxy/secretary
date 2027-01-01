@@ -5,4 +5,5 @@
     <string name="package_name">ru.scrtrbot.app</string>
     <string name="custom_url_scheme">ru.scrtrbot.app</string>
     <string name="geo_label">Геонапоминания</string>
+    <string name="revoke_label">Отозвать доступ</string>
 </resources>

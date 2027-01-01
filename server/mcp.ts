@@ -1,6 +1,6 @@
 import { mcpPort } from './config';
 import { dispatcherFor, remoteTools, type McpOptions } from './mcp-dispatcher';
-import { isSpecialist, SECRETARY_ID } from './session';
+import { SECRETARY_ID } from './session-id';
 import type { Sessions } from './sessions';
 
 export { createDispatcher, issueUrl, toolsFor } from './mcp-dispatcher';
@@ -29,13 +29,13 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       }
       const match = /^\/mcp\/(\d+)$/.exec(path);
       if (!match || req.method !== 'POST') return new Response(null, { status: 405 });
-      const callerId = match[1] ? Number(match[1]) : SECRETARY_ID;
+      const callerId = Number(match[1]);
       const authorized = () => sessions.authorizeMcp(callerId, req.headers.get('authorization'));
       if (!authorized()) return new Response('Unauthorized', { status: 401 });
       let caller;
       try { caller = sessions.get(callerId).info; } catch { return new Response('Session not found', { status: 404 }); }
       const isSecretary = caller.id === SECRETARY_ID;
-      if (!isSecretary && !isSpecialist(caller) && !sessions.isGroupLead(caller) && !sessions.recallWorker(caller)) return new Response('Forbidden', { status: 403 });
+      if (!sessions.mcpRole(caller)) return new Response('Forbidden', { status: 403 });
 
       const nodeId = caller.node_id;
       const record = isSecretary && !secretary.inPilot ? secretary.delegationRecorder() : undefined;
@@ -52,7 +52,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const reauthorize = () => {
         if (msg.params?.name === 'android_action' && sessions.get(callerId).jobItem !== turnItem)
           throw Error('Ход изменился');
-        if (['job_start','job_read'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).jobItem !== turnItem))
+        if (['job_start','job_read','assignment_status'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).jobItem !== turnItem))
           throw Error('Ход изменился');
         if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
         if (isSecretary && secretary.inPilot && (!accepted || accepted !== secretary.acceptedItem))

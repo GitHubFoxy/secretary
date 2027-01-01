@@ -1,5 +1,6 @@
 function preserveReceipt(previous, message) {
   if (!previous || previous.kind !== message.kind) return message;
+  if (message.kind === 'uncertain' && previous.agentReceived) return previous;
   const field = message.kind === 'user' ? 'acceptedAt' : 'seenAt';
   return previous[field] != null && message[field] == null ? {...message, [field]:previous[field]} : message;
 }
@@ -62,6 +63,10 @@ export function receiveMessage(history, message) {
     next.splice(index, 0, message);
     return next;
   }
+  if (message.kind === 'uncertain' && message.agentReceived) {
+    return history.map(item => item.cursor === message.cursor && item.kind === 'uncertain' &&
+      item.clientMessageId === message.clientMessageId ? message : item);
+  }
   if (message.kind === 'user' && Number.isFinite(message.acceptedAt)) {
     return history.map(item => item.cursor === message.cursor && item.kind === 'user' ? {...item, acceptedAt:message.acceptedAt} : item);
   }
@@ -71,7 +76,9 @@ export function receiveMessage(history, message) {
 
 export function uniqueMessages(history) {
   const ids = new Set();
-  return history.filter(({clientMessageId}) => {
+  const accepted = new Set(history.filter(m => m.kind === 'user').map(m => m.clientMessageId));
+  return history.filter(({clientMessageId,kind}) => {
+    if (clientMessageId && kind === 'uncertain' && accepted.has(clientMessageId)) return false;
     if (!clientMessageId) return true;
     if (ids.has(clientMessageId)) return false;
     ids.add(clientMessageId);
@@ -89,4 +96,26 @@ export function deliveryRows(accepted, queue, local) {
     if (!accepted.has(item.id) && !rows.has(item.id)) rows.set(item.id, {...item, kind:'preparing', key:item.id});
   }
   return [...rows.values()];
+}
+
+// An ACK can replace a local row while another chat is open. Keep the order
+// until the last local send settles, without moving unrelated history rows.
+export function createSendOrder() {
+  const sessions = new Map();
+  return (session, rows, local, loaded) => {
+    if (!local.length) {
+      if (loaded) sessions.delete(session);
+      return rows;
+    }
+    const order = sessions.get(session) ?? new Map();
+    for (const item of local) {
+      if (item.localOrder != null) order.set(item.key, item.localOrder);
+    }
+    sessions.set(session, order);
+    if (order.size < 2) return rows;
+    const sends = rows.filter(row => order.has(row.key));
+    sends.sort((a, b) => order.get(a.key) - order.get(b.key));
+    let index = 0;
+    return rows.map(row => order.has(row.key) ? sends[index++] : row);
+  };
 }

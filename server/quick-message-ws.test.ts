@@ -27,9 +27,11 @@ async function startApp(seed?: (db: Database) => void) {
   const auth = new Database(join(root, 'auth.sqlite'));
   const token = 'c'.repeat(64);
   auth.run('INSERT INTO devices VALUES (?)', [createHash('sha256').update(token).digest('hex')]);
+  const desktop = 'd'.repeat(64);
+  auth.run('INSERT INTO devices VALUES (?)', [createHash('sha256').update(desktop).digest('hex')]);
   auth.close();
-  async function connect() {
-    const socket = new WebSocket(`ws://${url.host}/ws`, { headers: { origin: url.origin, cookie: `secretary=${token}` } });
+  async function connect(credential = token) {
+    const socket = new WebSocket(`ws://${url.host}/ws`, { headers: { origin: url.origin, cookie: `secretary=${credential}` } });
     sockets.push(socket);
     await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
     const events: any[] = [];
@@ -58,6 +60,7 @@ async function startApp(seed?: (db: Database) => void) {
   }
   return {
     root,
+    desktop,
     connect,
     async stop() {
       for (const socket of sockets) socket.close();
@@ -180,6 +183,60 @@ test('WS потеря ответа и повтор UUID при старом от
   }
 }, 20_000);
 
+test('WS androidTrustScope привязан к авторизации и ключ для ПК доступен только при remote',async()=>{
+  const app = await startApp();
+  try {
+    const phone = await app.connect();
+    const pc = await app.connect(app.desktop);
+    const hello = await phone.next(e=>e.type==='hello');
+    const scope = hello.androidTrustScope;
+    expect(hello.androidTurnRevocation).toBe(true);
+    expect(scope).toMatch(/^[0-9a-f]{64}$/);
+    expect(hello.failureProfile).toMatch(/^[0-9a-f]{64}$/);
+    expect(hello.failureProfile).not.toBe(scope);
+    const {androidTrustScope:pcScope, failureProfile:pcProfile} = await pc.next(e=>e.type==='hello');
+    expect(pcProfile).not.toBe(hello.failureProfile);
+    expect(pcScope).not.toBe(scope);
+    expect(await (await app.connect()).next(e=>e.type==='hello')).toMatchObject({
+      androidTrustScope:scope, failureProfile:hello.failureProfile,
+    });
+    const status = async (remote:boolean) => {
+      pc.send({type:'androidTrustedStatus',requestId:'status'});
+      expect(await pc.next(e=>e.requestId==='status')).toEqual({type:'reply',requestId:'status',remote,...(remote && {registration:expect.any(String)})});
+    };
+    await status(false);
+    const state = {type:'androidState',protocol:4,installed:[],allApps:true,trusted:true,turnRevocation:true,remote:true,scope};
+    phone.send({...state,scope:pcScope,requestId:'bad'});
+    expect((await phone.next(e=>e.requestId==='bad')).type).toBe('error');
+    phone.send({...state,requestId:'ok'});
+    expect((await phone.next(e=>e.requestId==='ok')).type).toBe('reply');
+    await status(true);
+    phone.send({type:'androidState',installed:null,requestId:'off'});
+    await phone.next(e=>e.requestId==='off');
+    await status(false);
+  } finally { await app.stop(); }
+});
+
+test('Отозванный WS исключён из рассылки до первой входящей команды',async()=>{
+  const app=await startApp();
+  try {
+    const owner=await app.connect();
+    await owner.next(e=>e.type==='hello');
+    const token=app.desktop;
+    const hash=createHash('sha256').update(token).digest('hex');
+    const auth=new Database(join(app.root,'auth.sqlite'));
+    const client=await app.connect(token);
+    await client.next(e=>e.type==='approvals');
+    const closed=Promise.withResolvers<number>();
+    client.socket.onclose=e=>closed.resolve(e.code);
+    client.socket.onmessage=()=>closed.resolve(-1);
+    auth.run('DELETE FROM devices WHERE token=?',[hash]);
+    auth.close();
+    owner.send({type:'setFastMode',enabled:true,requestId:'enable'});
+    await owner.next(e=>e.type==='reply' && e.requestId==='enable');
+    expect(await closed.promise).toBe(1008);
+  } finally {await app.stop();}
+});
 test('ownerMemoryPreview · явный выбор текста, сверка сокета, подтверждение и отмена',async()=>{
   const app=await startApp();
   try {
@@ -204,5 +261,31 @@ test('ownerMemoryPreview · явный выбор текста, сверка с�
     expect((await decide(owner,b.token,true)).type).toBe('error');
     expect((await card(text)).message).toContain('уже есть');
     expect((await card('Забудь цвет: синий')).value).toBe('Забудь цвет: синий');
+  } finally {await app.stop();}
+},20000);
+
+test('Память · возврат карточки после разрыва, отказ и однократное подтверждение',async()=>{
+  const app=await startApp();
+  try {
+    let owner=await app.connect();
+    async function ask(type:string,fields:object) {
+      const requestId=crypto.randomUUID();
+      owner.send({type,requestId,...fields});
+      return owner.next(m=>m.requestId===requestId);
+    }
+    const text='Запомни: тестовый формат — ромб. Остальное не сохраняй';
+    for (const confirm of [false,true]) {
+      owner.send({type:'send',id:1,text,clientMessageId:crypto.randomUUID()});
+      const card=await owner.next(m=>m.type==='ownerMemory');
+      expect(card.value).toBe('тестовый формат — ромб');
+      const token=card.token;
+      owner.socket.close();
+      owner=await app.connect();
+      expect((await ask('memoryRestore',{token})).card).toMatchObject({token,value:card.value});
+      expect((await ask('memoryDecision',{token,confirm})).message).toContain(confirm?'Запомнил':'отменено');
+      expect((await ask('memoryDecision',{token,confirm:true})).type).toBe('error');
+    }
+    owner.send({type:'send',id:1,text,clientMessageId:crypto.randomUUID()});
+    expect((await owner.next(m=>m.type==='ownerMemory')).message).toContain('уже есть');
   } finally {await app.stop();}
 },20000);

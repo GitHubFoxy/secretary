@@ -1,6 +1,7 @@
+import type {CallHandoff} from './call-handoff';
 import {handoffPrompt,incomplete,VoiceRequest,assignment, declined, salutation, ordinaryAssignment} from './voice-command';
 import { asksDelivery } from './voice-tools';
-import { sensitive } from './voice-context';
+import { sensitive } from './sensitive-text';
 import type { LiveChat } from './live-chat';
 import { SECRETARY_ID } from './session-id';
 import { DIALOGUE_PROMPT } from './persona';
@@ -111,6 +112,7 @@ export class LiveBridge {
   }
 
   pause() {
+    this.abandon();
     this.request.reset();
     clearTimeout(this.quiet);
     this.stopWaiting();
@@ -141,7 +143,35 @@ export class LiveBridge {
     this.sharedPrivateData = false;
   }
 
-  constructor(private tasks:LiveTasks, private write:(event:object, recorded?:string)=>void, private send:Send, private emit:Send, private chat?:LiveChat, private tools?:Tools) {}
+  constructor(private tasks:LiveTasks, private write:(event:object, recorded?:string)=>void, private send:Send, private emit:Send, private chat?:LiveChat, private tools?:Tools, private handoff?:CallHandoff) {}
+
+  // Continuous Live only accepts a response to an outstanding delegation.
+  private pending?:{id:string;turn:string;offered?:boolean};
+  private abandon() {
+    const current=this.pending;
+    if(!current) return;
+    this.pending=undefined;
+    this.handoff?.interrupt(current.turn);
+    this.reply(current.id,'Ответ в чате. Не повторяй действие.');
+  }
+
+  offerResult(turn:string,text:string) {
+    if(!this.pending || this.pending.turn!==turn || this.pending.offered)
+      return this.send({kind:'task',message:'Ответ сохранён в чате. Запрос Live закрыт или уже получил ответ.'});
+    this.pending.offered=true;
+    this.handoff!.result(text,turn,()=>{if(this.pending?.turn===turn) this.abandon();});
+  }
+
+  readResult(turn:string,text:string) {
+    if(!this.pending || this.pending.turn!==turn)
+      return this.send({kind:'task',message:'Запрос Live закрыт. Ответ сохранён в чате.'});
+    const {id}=this.pending;
+    this.pending=undefined;
+    this.sharedPrivateData=true;
+    this.report?.stop();
+    this.report=new ReportPlayback(text,this.send,true);
+    this.reply(id,JSON.stringify({read_verbatim:text}));
+  }
 
   start() {
     // Live uses a continuous audio clock, including while the microphone is muted.
@@ -231,6 +261,7 @@ export class LiveBridge {
       if (pending && e.type!=='session.delegation.cancelled') this.declineFunction(pending.id);
     }
     if (e.type==='session.output_audio.interrupted') {
+      this.abandon();
       this.request.reset();
       if (this.earlyDelegation) {
         clearTimeout(this.quiet);
@@ -243,6 +274,11 @@ export class LiveBridge {
       const id = e.delegation_id;
       if (typeof id !== 'string' || !id) return;
       this.request.reset();
+      if(this.pending?.id===id) {
+        const {turn}=this.pending;
+        this.pending=undefined;
+        this.handoff?.interrupt(turn);
+      }
       if (this.requiredReply === id) this.requiredReply = undefined;
       if (this.earlyDelegation === id) {
         clearTimeout(this.quiet);
@@ -278,6 +314,7 @@ export class LiveBridge {
     if (e.type === 'session.input_transcript.delta' && this.suppression && !this.input && !/[\p{L}\p{N}]/u.test(e.delta)) return false;
     if (e.type === 'session.input_transcript.delta' && e.delta?.trim()) {
       // Native delegation may precede the end of the utterance.
+      this.abandon();
       this.interruptAndroid();
       this.report?.stop();
       this.report = undefined;
@@ -423,11 +460,33 @@ export class LiveBridge {
       this.partial = undefined;
       this.earlyDelegation = undefined;
       this.input = this.question = '';
-      this.archive();
+      if(!this.handoff) this.archive();
       if (this.suppression === 'receipt' && !this.tools) {
         this.declineFunction(id);
         return this.send({kind:'task',message:'Не могу проверить отправку.'});
       }
+    }
+    if(this.handoff) {
+      this.suppression=undefined;
+      const transcript=this.history.trim();
+      this.history='';
+      const record=()=>{if(transcript) this.emit({type:'user',liveTranscript:true,message:{content:transcript}});};
+      if(!text || declined(text) || interrupt.test(text) || cancel.test(text) || Date.now()-this.lastInput>15000 ||
+          local || this.localReceipts.has(id)) {
+        record();
+        return this.reply(id,'Нет подтверждённого запроса. Не выполняй действие.');
+      }
+      this.abandon();
+      const turn=crypto.randomUUID();
+      this.pending={id,turn};
+      this.handoff.request(text,turn,()=>{
+        record();
+        if(this.pending?.turn===turn) {
+          this.pending=undefined;
+          this.reply(id,'Владелец не подтвердил. Действие не выполнялось.');
+        }
+      });
+      return;
     }
     const resolved=this.request.resolve(text);
     if (resolved.question) {

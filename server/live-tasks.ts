@@ -5,8 +5,11 @@ import type { Database } from 'bun:sqlite';
 import { mkdtempSync, realpathSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { specialistModel } from './persona';
-import { SECRETARY_ID, type Session } from './session';
-import { SessionCreationRejected, type Sessions } from './sessions';
+import { SECRETARY_ID } from './session-id';
+import type { Session } from './session';
+import { SessionCreationRejected } from './session-creation';
+import type { Sessions } from './sessions';
+import { eventRows, parseEventRow } from './event-archive';
 
 export class LiveStartRejected extends Error {
   readonly name = 'LiveStartRejected';
@@ -97,10 +100,9 @@ export class LiveTasks {
 
   private lastMessage(task: number, queueId: number | null) {
     if (queueId === null) return;
-    using rows = this.db.prepare<{json:string}, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
     let last;
-    for (const row of rows.iterate(task)) {
-      const event = JSON.parse(row.json);
+    for (const row of eventRows(this.db, task, { order: 'desc' })) {
+      const event = parseEventRow(row);
       if (event.type === 'user') return event.queueId === queueId ? last : undefined;
       if (event.type === 'cancelled' || event.type === 'delivery_uncertain') {
         if (event.queueId === queueId) return chatMessage(event);

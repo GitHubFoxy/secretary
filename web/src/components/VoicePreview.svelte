@@ -1,4 +1,5 @@
 <script>
+  import { decodePCM } from '../pcm-base64.js';
   import { onDestroy } from 'svelte';
   import { rate } from '../realtime-call.js';
 
@@ -19,7 +20,7 @@
       context = audio = new AudioContext();
       const [{audio:data}] = await Promise.all([realtime.preview(tts, voice), audio.resume()]);
       if (context !== audio) return;
-      const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      const bytes = decodePCM(data);
       if (!bytes.length || bytes.length % 2) throw Error();
       const pcm = new DataView(bytes.buffer);
       const buffer = audio.createBuffer(1, bytes.length / 2, rate);

@@ -18,7 +18,8 @@
   const target = $derived(harnessInfo(chat.harness).title);
   const options = $derived(allowedHarnesses(nodes, thread.nodeId));
   const chatOptions = $derived(allowedHarnesses(nodes, session.node_id ?? null));
-  const revoked = $derived(thread.nodeId !== null && !nodes.some(n => n.id === thread.nodeId));
+  const machine = $derived(nodes.find(n => n.id === thread.nodeId));
+  const revoked = $derived(thread.nodeId !== null && !machine);
   const ready = $derived(connected && threadValid && canCreate(thread, nodes));
 
   function chooseMachine(id) {
@@ -87,23 +88,27 @@
         </select>
       </label>
     {/if}
-    <label class="text-sm">Папка на машине
-      <input class="field mt-1 w-full font-mono" placeholder="Абсолютный путь" bind:value={thread.folder} />
-      <span class="mt-1 block text-xs text-neutral-400">Папка на выбранной машине проверяется при запуске задания. Если путь неверный, создайте новый тред. Если папка удалена, восстановите её по тому же пути и повторите отправку.</span>
-    </label>
-    {#if !session.secretary && thread.nodeId === (session.node_id ?? null) && !revoked}
-      <button type="button" class="break-all text-left text-xs text-neutral-300 underline" onclick={() => thread.folder = session.folder}>
-        Использовать папку текущего чата · {session.folder}
-      </button>
-    {/if}
-    {#if thread.nodeId != null && !revoked}
-      <p class="text-xs text-neutral-400">Изображения можно отправлять только в Codex, когда удалённая машина в сети и Node обновлена. Остальные вложения и git worktree недоступны. Без связи текстовые сообщения подождут на Host.</p>
+    {#if machine?.parentNodeId}
+      <p class="text-xs text-neutral-400">Агент выполнит команды в Linux. Если машина спит, она запустится сама при первом задании.</p>
+    {:else}
+      <label class="text-sm">Папка на машине
+        <input class="field mt-1 w-full font-mono" placeholder="Абсолютный путь" bind:value={thread.folder} />
+        <span class="mt-1 block text-xs text-neutral-400">Папка на выбранной машине проверяется при запуске задания. Если путь неверный, создайте новый тред. Если папка удалена, восстановите её по тому же пути и повторите отправку.</span>
+      </label>
+      {#if !session.secretary && thread.nodeId === (session.node_id ?? null) && !revoked}
+        <button type="button" class="break-all text-left text-xs text-neutral-300 underline" onclick={() => thread.folder = session.folder}>
+          Использовать папку текущего чата · {session.folder}
+        </button>
+      {/if}
+      {#if thread.nodeId != null && !revoked}
+        <p class="text-xs text-neutral-400">Изображения можно отправлять только в Codex, когда удалённая машина в сети и Node обновлена. Остальные вложения и git worktree недоступны. Без связи текстовые сообщения подождут на Host.</p>
+      {/if}
     {/if}
     <input class="rounded-xl border border-neutral-800 bg-transparent px-3.5 py-2.5 text-sm text-neutral-100 placeholder:text-neutral-600 focus:border-neutral-600 focus:outline-none" placeholder="Название (необязательно)" maxlength="100" bind:value={name} />
     {#if revoked}
       <p class="text-sm text-amber-300">Машина недоступна. Выберите другую машину.</p>
     {:else if options && !options.length}
-      <MachineSetupHint online={connected && nodes.find(n => n.id === thread.nodeId)?.online} />
+      <MachineSetupHint online={connected && machine?.online} />
     {:else}
       {#key thread.nodeId}
         {@const draft = thread}

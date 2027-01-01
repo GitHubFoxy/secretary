@@ -36,7 +36,7 @@
 </script>
 
 {#if callActive}
-  <p role="status" class="text-sm text-neutral-100">{#if !nativeOnly}Модель и голос можно выбрать на экране звонка. В Native ответы озвучивает Host. {/if}Подключение можно изменить после звонка.</p>
+  <p role="status" class="text-sm text-neutral-100">{#if !nativeOnly}Модель и голос можно выбрать на экране звонка. {/if}Подключение можно изменить после звонка.</p>
 {/if}
 <div class="grid min-w-0 grid-cols-1 items-start gap-2 md:grid-cols-2 md:gap-4">
   <div class="min-w-0">
@@ -48,11 +48,14 @@
   {#if connected && realtime?.voiceAccount}
     <section class="divide-y divide-neutral-800 rounded-2xl border border-neutral-800 bg-neutral-900/50 text-sm text-neutral-200">
       {#each Object.entries(providers) as [provider,title]}
-        {#if provider === 'vercel'}
-          {#if catalog().direct.some(model => model.provider === 'vercel')}
+        {#if provider === 'vercel' || provider === 'pag'}
+          {@const available = provider === 'vercel'
+            ? catalog().direct.some(model => model.provider === 'vercel')
+            : catalog().cascade.llm.some(model => model.id.startsWith('voice-pag/'))}
+          {#if available}
             <div class="flex flex-wrap justify-between gap-1 px-3 py-3">
-              <span>Vercel · через Host</span>
-              <span class="text-xs text-neutral-400">Звонки платные</span>
+              <span>{title} · через Host</span>
+              <span class="text-xs text-neutral-400">{provider === 'pag' ? 'Запросы и ответы сохраняются' : 'Звонки платные'}</span>
             </div>
           {/if}
         {:else if provider === 'host'}

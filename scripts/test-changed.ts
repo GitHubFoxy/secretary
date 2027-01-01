@@ -11,7 +11,7 @@ function git(...args: string[]) {
 type Tree = Map<string, string>;
 const extensions = ['js', 'ts', 'jsx', 'tsx', 'mjs', 'cjs', 'mts', 'cts'];
 const suffixes = ['', ...extensions.flatMap(ext => ['.' + ext, '/index.' + ext])];
-const testFile = new RegExp(`[._](?:test|spec)[.](?:${extensions.join('|')})$`, 'i');
+export const testFile = new RegExp(`[._](?:test|spec)[.](?:${extensions.join('|')})$`, 'i');
 function source(name: string) {
   if (name === 'scripts/user-todo-backlog.ts') return true;
   if (!/^(server|web)\//.test(name)) return false;

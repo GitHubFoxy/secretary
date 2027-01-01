@@ -34,7 +34,7 @@
     return decide(confirm);
   }
   onMount(()=>{
-    const timer=setTimeout(close,120000);
+    const timer=setTimeout(close,card.until ? Math.max(0,card.until-Date.now()) : 120000);
     return ()=>clearTimeout(timer);
   });
   async function decide(confirm) {

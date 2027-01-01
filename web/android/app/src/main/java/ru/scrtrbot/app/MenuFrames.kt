@@ -258,7 +258,7 @@ internal class MenuFrames(
         }
         val stop = Button(service).apply {
             text = "СТОП"
-            setOnClickListener { fail("authorization") }
+            setOnClickListener { service.stopByOwner() }
         }
         val allow = Button(service).apply {
             text = "Разрешить кадр"

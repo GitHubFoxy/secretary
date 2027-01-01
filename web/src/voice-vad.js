@@ -26,9 +26,10 @@ export function hasVoice(samples, rate, correlation = 0.6, normalize = false) {
 
 export function microphoneFrame(state, samples, rate, speaking, pause) {
   const step = Math.max(1, Math.round(rate / 24000));
-  let energy = 0, difference = 0;
+  let energy = 0, difference = 0, quiet = 0;
   for (let i = 0; i < samples.length; i++) {
     energy += samples[i] ** 2;
+    quiet = Math.abs(samples[i]) < VAD.floor ? quiet + 1 : 0;
     if (speaking && i >= step) difference += (samples[i] - samples[i - step]) ** 2;
   }
   const rms = Math.sqrt(energy / samples.length);
@@ -37,7 +38,13 @@ export function microphoneFrame(state, samples, rate, speaking, pause) {
   const hiss = noisy && !voiced && rms > Math.max(VAD.floor, state.noise * VAD.noiseFactor);
   const next = voiceActivity(state, rms, speaking, voiced && !noisy, hiss);
   if (!next.interrupted && next.candidate !== state.candidate) pause?.(next.candidate);
-  return {...next, rms};
+  // Only credit the partial last window if the entire following pause
+  // is quiet. Even a short onset in the boundary window vetoes early commit.
+  const quietTail = !speaking && (next.silence === 0
+    ? quiet >= rate * 0.010
+    : state.quietTail && quiet === samples.length);
+  const end = next.end || (quietTail && next.accepted && next.silence === VAD.silence - VAD.window);
+  return {...next, rms, quietTail, end};
 }
 
 // A short syllable can have only 75 ms of pitch. Look for a rise into
@@ -60,10 +67,20 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const active = voiced && rms > threshold;
   const rate = rms < state.noise ? 0.25 : VAD.noiseRate;
   const noise = active || speaking ? state.noise : state.noise + (rms - state.noise) * rate;
-  const continuous = active ? (speaking === state.speaking ? state.continuous : 0) + VAD.window : 0;
+  // Playback can resume between PCM packets while a new utterance is
+  // already in progress. Never carry playback echo into the quiet mode.
+  const resume = speaking && !state.speaking && state.continuous >= 75;
+  const continuous = active ? (speaking === state.speaking || resume ? state.continuous : 0) + VAD.window : 0;
+  // A single weak pitch window surrounded by silence can be a reflection.
+  // Wait for the next window before restoring the gap: speech may resume
+  // even in the final 25 ms. Never discount a frame while interrupting.
+  const weakGap = !speaking && state.accepted && active && rms < 2 * VAD.floor &&
+    state.silence >= VAD.speech && state.silence <= VAD.silence - VAD.speech
+    ? state.silence + VAD.window : 0;
+  const isolated = !speaking && rms < VAD.floor && state.weakGap > 0;
+  const silence = active ? 0 : (isolated ? state.weakGap : state.silence) + VAD.window;
   // Pitch can disappear inside a sustained vowel. Keep the candidate briefly,
   // but only voiced windows count towards cancellation.
-  const silence = active ? 0 : state.silence + VAD.window;
   const gap = state.gap + (active ? 0 : VAD.window);
   const keep = speaking && rms > threshold && state.voicedMs > 0 && gap <= 150;
   const voicedMs = keep ? state.voicedMs + (active ? VAD.window : 0) : speaking ? continuous : 0;
@@ -83,8 +100,8 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const syllable = speaking || interrupted || state.accepted || rms <= threshold
     ? [] : [...state.syllable.slice(-5), {rms, active}];
   const accepted = state.accepted || speech >= VAD.speech || shortReply(syllable);
-  return {noise, speech, accepted, syllable, continuous, silence, speaking, voicedMs, loud, transition, gap:keep ? gap : 0, recentVoice, onset, vowels, candidate, interrupt, interrupted,
+  return {noise, speech, accepted, syllable, continuous, silence, weakGap, speaking, voicedMs, loud, transition, gap:keep ? gap : 0, recentVoice, onset, vowels, candidate, interrupt, interrupted,
     end:(interrupted || accepted) && silence >= VAD.silence};
 }
 
-export const initialVoiceActivity = () => ({accepted:false, syllable:[], noise:VAD.floor / VAD.noiseFactor, voicedMs:0, loud:false, transition:false, gap:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
+export const initialVoiceActivity = () => ({accepted:false, syllable:[], noise:VAD.floor / VAD.noiseFactor, voicedMs:0, loud:false, transition:false, gap:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, weakGap:0, quietTail:false, speaking:false});

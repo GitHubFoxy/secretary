@@ -2,7 +2,7 @@ import { receivedQueueId } from './message-receipts';
 import { hasCallTurns } from './chat';
 import type { Database } from 'bun:sqlite';
 import { writeEvent } from './database';
-import { SECRETARY_ID } from './session';
+import { SECRETARY_ID } from './session-id';
 
 type Socket = (message: object) => void;
 type Command = {id: unknown; callId: unknown};
@@ -14,7 +14,7 @@ function identity({id, callId}: Command) {
 }
 
 export class VoiceCalls {
-  private active = new Map<Socket, {callId: string; cursor: number; started: number; lifetime: AbortController; turnIds:Set<string>}>();
+  private active = new Map<Socket, {callId: string; cursor: number; started: number; lifetime: AbortController; turnIds:Set<string>; finalized:Set<string>; knowledgeStream?:object}>();
 
   constructor(private db: Database, private publish: (message: object) => void, private onEnd?: (socket: Socket) => void) {
     // No websocket from the previous process can still own an unfinished call.
@@ -38,7 +38,7 @@ export class VoiceCalls {
       this.db.query('INSERT INTO voice_calls (id) VALUES (?)').run(callId);
       return cursor;
     })();
-    this.active.set(socket, {callId, cursor, started:performance.now(), lifetime:new AbortController(),turnIds:new Set()});
+    this.active.set(socket, {callId, cursor, started:performance.now(), lifetime:new AbortController(),turnIds:new Set(),finalized:new Set()});
     this.announce(callId, cursor, null);
   }
 

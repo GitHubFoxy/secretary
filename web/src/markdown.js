@@ -31,3 +31,18 @@ export function renderMarkdown(text) {
   const html = marked.parse(source, options);
   return DOMPurify.sanitize(html, { ALLOWED_TAGS, ALLOWED_ATTR });
 }
+
+// Не передаём сырой HTML и адреса ресурсов даже во временный DOM санитайзера.
+const documentRenderer = new marked.Renderer();
+documentRenderer.html = ({ text }) => escapeHtml(text);
+documentRenderer.image = ({ text }) => escapeHtml(text || 'Изображение');
+documentRenderer.link = function ({ tokens }) { return this.parser.parseInline(tokens); };
+
+export function renderDocument(text) {
+  if (!DOMPurify.isSupported) return escapeHtml(text);
+  const html = marked.parse(text, { gfm:true, async:false, renderer:documentRenderer });
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: ALLOWED_TAGS.filter(tag => tag !== 'a'),
+    ALLOWED_ATTR: ['start', 'type', 'checked', 'disabled'],
+  });
+}

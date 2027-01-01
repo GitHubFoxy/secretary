@@ -24,7 +24,9 @@
     {#each review.rows as [label, value]}
       <p>{#if label}<span>{label} ·</span>{/if}<bdi>{value}</bdi></p>
     {/each}
-    <small>{review.confirm === 'Посмотреть' ? 'Сначала покажу данные. Для передачи спрошу отдельно.' :
+    <small>{proposal.action === 'speak' ? 'Голосовой сервис получит показанный текст. Ответ сохранён в чате.' :
+      proposal.action === 'handoff' ? 'Secretary сможет выполнять действия в фоне. Для озвучки ответа спрошу отдельно.' :
+      review.confirm === 'Посмотреть' ? 'Сначала покажу данные. Для передачи спрошу отдельно.' :
       proposal.preview ? 'Передать эти данные голосовому сервису?' : 'Голосовой сервис получит статус действия.'}</small>
   </div>
   <div class="buttons">

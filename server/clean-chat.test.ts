@@ -65,3 +65,19 @@ test('WebSocket и история пропускают адресные отве
   expect(ownerQueue([{clientMessageId:'A'},{system:true},{callId:'1'},{}])).toEqual([{clientMessageId:'A'}]);
   db.close();
 });
+
+test('Явный виджет виден онлайн и в истории чистого чата без журнала инструмента', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const event = {type:'visual', title:'Сравнение', html:'<button>Выбрать</button>'};
+    const visible = {kind:'visual', cleanVisible:true, title:event.title, html:event.html};
+    const cursor = writeEvent(db,1,event);
+    expect(cleanMessage(db,event,chatMessage(event),cursor)).toEqual(visible);
+    for (const hidden of [{...event,service:true},{...event,callId:'voice'},{...event,system:true},
+      {type:'result',result:'Внутренний итог'}, {type:'tool',name:'html_render'}]) {
+      writeEvent(db,1,hidden);
+      expect(cleanMessage(db,hidden,chatMessage(hidden))).toBeNull();
+    }
+    expect(chatPage(db,1,undefined,undefined,true).messages).toEqual([{...visible,cursor}]);
+  } finally { db.close(); }
+});

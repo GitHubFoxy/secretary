@@ -1,5 +1,9 @@
+import { SessionCreationRejected, type NewSession, type SessionSettings } from './session-creation';
+import {latestEvent} from './event-archive';
+import { DeviceActions, recoverDevices } from './device-actions';
+import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
-import {posix, win32} from 'node:path';
+import { newFolderLimit } from './new-folder';
 import { Jobs } from './jobs';
 import { SwitchPolicy } from './switch';
 import { subscriptions, type Subscriptions } from './subscriptions';
@@ -9,6 +13,7 @@ import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts, unreadReply } from './replies';
 import { CreationReceipts } from './mcp-creation';
+import { returnRoute } from './queue';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { FactAccess } from './fact-access';
@@ -21,33 +26,32 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { GROUP_PROMPT, secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
-import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
+import { FILE_OUTPUT, GROUP_PROMPT, secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
+import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session-id';
+import { Session } from './session';
 import { hostDenial, allowedModels } from './model-policy';
 
-export type SessionSettings = { harness: string; model: string; reasoning: string | null };
-export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
+type OwnerPreference = 'experimentalMode' | 'intermediateReports' | 'fastMode';
 
 type Options = {
+  devices?:DeviceActions;
+  deviceAccess?:(peer:object)=>boolean;
   prepareLocalFolder?(folder:string,maxNew:number):void;
   textRoot?:string;
   subscriptions?: Subscriptions;
   nodes?: {
-    canSendImages?(id:string):boolean;
     prepareFolder?(id:string,folder:string,maxNew:number):Promise<void>;
     onRevoke?: (id: string) => void;
-    list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
+    list(): Array<{ id: string; name: string; online: boolean; maxImages?: number; parentNodeId?: string; platform?: string; harnesses: string[]; home: string }>;
     turn(nodeId: string, sessionId: number, harness: string): Turn;
   };
   turns: Record<string, Turn>;
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number, queuedAt?: number) => void;
   onChange: () => void;
-  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode' | 'intermediateReports'; enabled: boolean }) => void;
+  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: OwnerPreference; enabled: boolean }) => void;
   mcpUrl?: string;
 };
-
-export class SessionCreationRejected extends Error {}
 
 export class Sessions {
   readonly callTasks = new CallTasks(this, settings => {
@@ -74,6 +78,11 @@ export class Sessions {
     return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
   }
 
+  setFastMode(enabled: unknown) {
+    this.setPreference('fastMode', enabled);
+    if (!enabled) this.get(SECRETARY_ID).clearKnowledgeContext();
+    if (!enabled) this.get(SECRETARY_ID).cancelDevices();
+  }
   setExperimentalMode(enabled: unknown) {
     const changed = this.experimentalMode !== enabled;
     this.setPreference('experimentalMode', enabled);
@@ -83,7 +92,7 @@ export class Sessions {
   }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
 
-  private setPreference(type: 'experimentalMode' | 'intermediateReports', enabled: unknown) {
+  private setPreference(type: OwnerPreference, enabled: unknown) {
     if (typeof enabled !== 'boolean') throw new Error('enabled должен быть boolean');
     this.db.query('INSERT OR REPLACE INTO owner_settings (name, enabled) VALUES (?, ?)').run(type, Number(enabled));
     this.options.publish?.({ type, enabled });
@@ -114,23 +123,24 @@ export class Sessions {
     return true;
   }
 
-  isGroupLead(row: SessionRow) {
-    if (!row.group_lead || row.orphaned_worker || row.node_id !== null || !row.parent_id) return false;
-    const parent = this.all.get(row.parent_id)?.info;
-    return !!parent && isSpecialist(parent) && parent.node_id === null;
-  }
-
-  recallWorker(row: SessionRow) {
-    return row.node_id === null && !!row.parent_id && !isSpecialist(row) && !row.orphaned_worker &&
-      !row.group_lead && !isInternal(row) && this.all.has(row.parent_id);
+  mcpRole(row: SessionRow) {
+    if (row.id === SECRETARY_ID) return 'secretary';
+    if (isSpecialist(row)) return 'specialist';
+    if (row.node_id !== null || row.orphaned_worker || !row.parent_id) return;
+    const parent = this.all.get(row.parent_id);
+    if (!parent) return;
+    if (row.group_lead) {
+      const owner = parent.info;
+      if (isSpecialist(owner) && owner.node_id === null) return 'lead';
+    } else if (!isInternal(row)) return 'recall';
   }
 
   authorizeMcp(id: number, authorization: string | null) {
     const session = this.all.get(id);
     const token = session?.inPilot ? session.skillToken : session?.frameToken ?? session?.procedureToken ?? session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
-    const row = session.info;
-    return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && (this.isGroupLead(row) || this.recallWorker(row)));
+    const role = this.mcpRole(session.info);
+    return role === 'secretary' || role === 'specialist' || ((role === 'lead' || role === 'recall') && session.managingGroup);
   }
 
   readonly jobs: Jobs;
@@ -176,6 +186,7 @@ export class Sessions {
   }
 
   constructor(readonly db: Database, private options: Options) {
+    prepareWatch(db);
     this.jobs = new Jobs(db, this.all);
     this.switches = new SwitchPolicy(db,options.subscriptions ?? subscriptions([], ''),options.onChange);
     this.creations = new CreationReceipts(db);
@@ -217,6 +228,7 @@ export class Sessions {
       this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
       this.db.run('DELETE FROM stopping_sessions');
       recoverVoice(this.db);
+      recoverDevices(this.db);
     })();
     const rows = this.db.query('SELECT * FROM sessions ORDER BY id').all() as SessionRow[];
     if (!rows.length) {
@@ -247,6 +259,7 @@ export class Sessions {
       })();
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
+    this.get(SECRETARY_ID).ownerReplies.drain();
     this.reports.restore();
     this.jobs.restore();
   }
@@ -270,16 +283,19 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { returnVoice, clientMessageId, immediate = false, delegated = false, independentVoice = false, mode, parent }: { parent?:number; returnVoice?:(text:string)=>void; delegated?: boolean; independentVoice?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
+  sendToSpecialist(threadId: number, message: string, { dictation, returnVoice, clientMessageId, immediate, delegated = false, independentVoice = false, mode, parent }: { dictation?: boolean; parent?:number; returnVoice?:(text:string)=>void; delegated?: boolean; independentVoice?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./queue').DeliveryMode } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
     if (hostDenial(this.harnesses, row)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
+    const legacyMode = delegated && !independentVoice
+      ? immediate === undefined ? 'auto' : immediate ? 'interrupt' : 'follow_up'
+      : undefined;
     delegated = delegated && row.parent_id === null;
     let receipt;
-    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent);
+    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, dictation ? 'dictation' : false, delegated, legacyMode, independentVoice, parent);
     else receipt = target.sendDelegated(message, mode, clientMessageId, delegated, independentVoice, parent,returnVoice);
     const status = target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status;
     return { id: target.id, status, ...receipt };
@@ -291,21 +307,34 @@ export class Sessions {
     return session;
   }
 
-  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, switchOffer:s.switchOffer, harnessRetry:s.harnessRetry, runningSince:s.runningSince, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
+  rows(parentId?: number) {
+    const rows = parentId === undefined
+      ? this.db.query('SELECT * FROM sessions ORDER BY id').all()
+      : this.db.query('SELECT * FROM sessions WHERE parent_id=? ORDER BY id').all(parentId);
+    return (rows as SessionRow[]).filter(row => this.all.has(row.id));
+  }
+
+  list(rows = this.rows()) {
+    return rows.map(info => {
+      const session = this.get(info.id);
+      return { ...info, switchOffer:session.switchOffer, harnessRetry:session.harnessRetry,
+        runningSince:session.runningSince, internal:isInternal(info), secretary:info.id === SECRETARY_ID };
+    });
+  }
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 
   recall(id: number, query: string) {
     const row = this.get(id).info;
     let after = this.facts.afterEvent(id);
-    if (this.recallWorker(row) || this.isGroupLead(row)) {
-      const reset = this.db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid>?
-        AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1`).get(id, after) as {rowid:number} | null;
+    const role = this.mcpRole(row);
+    if (role === 'lead' || role === 'recall') {
+      const reset = latestEvent(this.db, id, 'context_reset', after);
       if (reset) after = reset.rowid;
     }
-    return recall(this.db, id, query, after);
+    return recall(this.db, id, query, after, id===SECRETARY_ID ? undefined : this.get(id).personalChat);
   }
-  chatHistory(id: unknown, limit: number) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id)); }
+  chatHistory(id: unknown, limit: number, personal?:boolean | number) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id), target.id === SECRETARY_ID ? undefined : personal); }
 
   stop(id: unknown) {
     const session = this.get(id);
@@ -343,8 +372,11 @@ export class Sessions {
       if (typeof settings.folder !== 'string' || !settings.folder) throw new Error('Не указана папка');
       const parent = settings.parentId == null ? null : this.get(settings.parentId).info;
       nodeId = settings.nodeId === undefined ? parent?.node_id ?? null : settings.nodeId;
-      if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
-        throw new Error('Worker должен работать на машине своего Specialist');
+      if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId) {
+        const target = this.nodes.find(n=>n.id===nodeId);
+        if (!isSpecialist(parent) || !target || (parent.node_id && target.parentNodeId!==parent.node_id))
+          throw new Error('Машина недоступна для Worker');
+      }
       if (settings.groupLead && (!parent || !isSpecialist(parent) || nodeId !== null))
         throw new Error('Группу создаёт только Specialist на Host');
       using reservation = parent ? this.reserveChild(parent.id) : null;
@@ -356,24 +388,15 @@ export class Sessions {
           throw new Error('Недопустимый путь на Host');
         folder = hostPath(settings.folder);
       } else {
+        if (this.requireNode(nodeId).parentNodeId && settings.folder!=='/workspace') throw Error('Рабочая папка VM — /workspace');
         if (!validNodeFolder(settings.folder, this.requireNode(nodeId).platform))
           throw new Error('Нужен абсолютный путь на выбранной машине');
         folder = settings.folder;
       }
       if (!parent || parent.id === SECRETARY_ID) {
         const platform=nodeId===null ? process.platform : this.requireNode(nodeId).platform;
-        const paths=platform==='win32' ? win32 : posix;
-        const canonical=(s:string)=>paths.resolve(s).normalize('NFC');
-        const key=(s:string)=>platform==='linux' ? canonical(s) : canonical(s).toLowerCase();
-        const previous=this.db.query('SELECT DISTINCT folder FROM sessions WHERE node_id IS ?').all(nodeId) as {folder:string}[];
-        // Never recreate a lost project, even as the parent of a new one.
-        let maxNew=4096;
-        for (const row of previous) {
-          const suffix=paths.relative(key(row.folder),key(folder));
-          if (suffix === '') maxNew=0;
-          else if (!paths.isAbsolute(suffix) && suffix.split(paths.sep)[0]!=='..')
-            maxNew=Math.min(maxNew,suffix.split(paths.sep).length);
-        }
+        const previous = this.db.query('SELECT DISTINCT folder FROM sessions WHERE node_id IS ?').all(nodeId) as {folder:string}[];
+        const maxNew = newFolderLimit(folder, platform, previous);
         if (nodeId !== null) {
           await this.options.nodes?.prepareFolder?.(nodeId,folder,maxNew);
           reservation?.check();
@@ -521,6 +544,8 @@ export class Sessions {
     }
   }
 
+  private notificationRetry?:ReturnType<typeof setTimeout>;
+
   private publishReplies(cursors: number[]) {
     this.publishReadState();
     // A later cursor must never overtake a failed or still delayed notification.
@@ -532,38 +557,54 @@ export class Sessions {
         if (item) await this.options.onEvent(this.get(SECRETARY_ID), {type:'secretary_reply', ...item}, undefined, since);
         this.pendingNotifications.delete(cursor);
       }
-    }).catch(error => console.error('Reply notification failed', error));
+    }).catch(error => {
+      console.error('Reply notification failed',error);
+      if(error instanceof RangeError && error.message.includes('closed database')) return;
+      if(!this.notificationRetry) {
+        this.notificationRetry=setTimeout(()=>{
+          this.notificationRetry=undefined;
+          if(this.pendingNotifications.size) this.publishReplies([]);
+        },1500);
+        this.notificationRetry.unref?.();
+      }
+    });
   }
 
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.renewToken(row.id);
     const session = new Session(this.db, row, this.jobs, this.reports, this.facts, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
+      const role = this.mcpRole(r);
       // Reading Session.context must not change the active token or its scope.
-      if (r.id === SECRETARY_ID && restrictTools !== undefined) {
+      if (role === 'secretary' && restrictTools !== undefined) {
         this.restricted = restrictTools;
         // A delayed MCP request from a previous turn cannot act on a new turn.
         this.renewToken(r.id);
       }
-      if (restrictTools !== undefined && isSpecialist(r) && (r.node_id === null || r.harness === 'codex')) this.renewToken(r.id);
+      if (restrictTools !== undefined && role === 'specialist' && (r.node_id === null || r.harness === 'codex')) this.renewToken(r.id);
       const token = this.tokens.get(r.id);
-      if (r.id === SECRETARY_ID) {
+      if (role === 'secretary') {
         const experimentalMode = !restrictTools && !voice && this.experimentalMode;
         const systemPrompt = voice ? VOICE_PROMPT : secretaryPrompt(this.intermediateReports, experimentalMode && !compact);
         return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt };
       }
-      if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
-      if (this.isGroupLead(r)) {
+      if (role === 'specialist') return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
+      if (role === 'lead') {
         if (restrictTools !== undefined) this.renewToken(r.id);
         return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id), systemPrompt: GROUP_PROMPT };
       }
-      if (this.recallWorker(r) && restrictTools !== undefined) {
+      if (role === 'recall' && restrictTools !== undefined) {
         this.renewToken(r.id);
-        return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id) };
+        return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id), systemPrompt: FILE_OUTPUT };
       }
-      return { mcpRoot: this.folder, mcpRole: 'worker' };
+      return { mcpRoot: this.folder, mcpRole: 'worker', systemPrompt: FILE_OUTPUT };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches,
-    () => this.harnesses.includes('codex'), () => !!row.node_id && !!this.options.nodes?.canSendImages?.(row.node_id));
+    () => this.harnesses.includes('codex'), () => {
+      const node = this.requireNode(row.node_id!);
+      return node.online ? node.maxImages : undefined;
+    },
+    row.id!==SECRETARY_ID ? undefined : process.env.SECRETARY_FAST_VIRTUAL==='1' ? new DeviceActions() : this.options.devices,
+    this.options.deviceAccess);
     this.all.set(session.id, session);
     session.onReplies = registered => {
       const cursors = [];
@@ -588,7 +629,7 @@ export class Sessions {
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const info = session.info;
       if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)),
-        undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined);
+        undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined, undefined, returnRoute(route,recipient));
     };
     session.onComplete = (answer, source, reportId,returnVoice) => {
       const discard = () => this.reports.discard(reportId);

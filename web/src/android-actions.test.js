@@ -38,7 +38,7 @@ test('Голос и текст используют одно действие т
   expect(commands.filter(c => c.type === 'androidReply').map(c => c.status)).toEqual(['blocked','verified','blocked']);
 });
 
-function phone() {
+function phone(onNotice = () => {}) {
   const host = new AndroidActions(), send = () => {}, replies = [];
   const dialog = Promise.withResolvers(), gesture = Promise.withResolvers();
   const opened = Promise.withResolvers();
@@ -59,7 +59,7 @@ function phone() {
   const client = androidActions(plugin, async cmd => {
     if (cmd.type === 'androidState') host.register(send, cmd.installed);
     if (cmd.type === 'androidReply') replies.push(cmd);
-  }, message => status.resolve(message));
+  }, message => { onNotice(message); status.resolve(message); });
   return {client, dialog, gesture, replies, opened,
     get status() { return status.promise; },
     get revoke() { const previous = token; return () => revoke?.({token:previous}); },
@@ -78,6 +78,16 @@ test('повторное включение снимает регистраци�
   p.dialog.reject(new Error('Отменено'));
   await p.status;
   expect([during,p.devices()]).toEqual([0,0]);
+});
+
+test('нативный Стоп сообщает об отзыве доступа без предположений о состоянии Accessibility', async () => {
+  const revoked = Promise.withResolvers();
+  const p = phone(message => {
+    if (!p.devices()) revoked.resolve(message);
+  });
+  await p.on();
+  p.revoke();
+  expect(await revoked.promise).toBe('Доступ к телефону отозван');
 });
 
 test('отключение службы снимает регистрацию MCP и выключает быстрые команды', async () => {
@@ -405,6 +415,7 @@ test('все приложения требуют отдельного согла
 
 test('inspect передаёт только код отказа, без текста и дерева экрана', async () => {
   const replies = [];
+  const notices = [];
   let reason = 'screen_changed';
   const client = androidActions({
     addListener:async () => ({remove(){}}), disable:async () => {},
@@ -414,16 +425,22 @@ test('inspect передаёт только код отказа, без текс
     if (cmd.type === 'androidCheck') return {allowed:true};
     if (cmd.type === 'androidState') return {registration:'once'};
     if (cmd.type === 'androidReply') replies.push(cmd);
-  }, () => {});
+  }, text => notices.push(text));
   await client.configure('all');
   const inspect = id => client.receive({id,target:'org.example.catalog',action:'inspect',expires:Date.now()+5000});
   await inspect('1');
   reason = 'private';
   await inspect('2');
+  expect(notices.at(-1)).toContain('причину');
   reason = 'not_ready';
   await inspect('3');
   reason = 'expired';
   await inspect('4');
+  expect(notices.at(-1)).toContain('истёк');
+  expect(notices.join(' ')).not.toContain('private');
+  client.revokedByHost('once');
+  await Bun.sleep(0);
+  expect(notices.at(-1)).toContain('истёк');
   expect(replies).toEqual([
     {type:'androidReply',id:'1',status:'blocked',reason:'screen_changed'},
     {type:'androidReply',id:'2',status:'blocked'},
@@ -450,4 +467,183 @@ test('кадр разрешается отдельно и не переотпр�
   await client.receive(frame);
   expect(reads).toBe(1);
   expect(replies).toEqual([{type:'androidReply',id:'a',status:'verified',image:'frame',more:true}]);
+});
+
+test('доверие хранит телефон, реконнект не переигрывает просьбу, Стоп забывает выбор', async () => {
+  const scope = 'a'.repeat(64), sent=[], prompts=[];
+  let state, saved, runs=0;
+  const plugin={
+    addListener:async()=>({remove(){}}), disable:async()=>{},
+    enable:async options=>{
+      prompts.push(options);
+      saved={scope:options.scope,protocol:4,allApps:true,installed:[],remote:options.remote,trusted:true};
+      return {...saved,token:options.token};
+    },
+    restore:async options=>saved?.scope===options.scope ? {...saved,token:options.token} : {trusted:false,remembered:false,reason:'none'},
+    forget:async()=>{saved=undefined;},
+    execute:async()=>{runs++;return {status:'blocked'};}
+  };
+  const make=()=>androidActions(plugin,async cmd=>{
+    sent.push(cmd);
+    if(cmd.type==='androidCheck')return {allowed:true};
+    if(cmd.installed)return {registration:crypto.randomUUID()};
+  },()=>{},s=>state=s);
+  const a=make();
+  await a.restore(scope);
+  expect(state.active).toBe(false);
+  await a.configure('all',{scope,remember:true,remote:true});
+  expect(state.trusted).toBe(true);
+  expect(state.ready).toBe(false);
+  expect(a.takeMessageRegistration()).toBeUndefined();
+  expect(sent.at(-1)).toMatchObject({scope,trusted:true,remote:true,protocol:4});
+  a.leaveSession();
+  expect(state.active).toBe(true);
+  const cmd={id:'old',trustTurn:crypto.randomUUID(),target:'example.catalog',action:'inspect',expires:Date.now()+5000};
+  await a.receive({...cmd, id:'no-turn',trustTurn:undefined});
+  expect(runs).toBe(0);
+  await a.receive(cmd);
+  a.reset();
+  await a.restore(scope);
+  await a.receive(cmd);
+  expect(runs).toBe(1);
+  a.destroy();
+  const b=make();
+  await b.restore('b'.repeat(64));
+  expect(state.active).toBe(false);
+  await b.restore(scope);
+  expect(state.trusted).toBe(true);
+  expect(prompts).toHaveLength(1);
+  await b.configure('off');
+  expect(saved).toBeUndefined();
+  await b.restore(scope);
+  expect(state.active).toBe(false);
+});
+
+test('позднее восстановление после Стоп не регистрирует телефон и не включает кадры',async()=>{
+  const ready=Promise.withResolvers(),result=Promise.withResolvers(),sent=[];
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},forget:async()=>{},
+    restore:({token})=>{ready.resolve(token);return result.promise;}};
+  const client=androidActions(plugin,async cmd=>{sent.push(cmd);},()=>{});
+  const pending=client.restore('a'.repeat(64));
+  const token=await ready.promise;
+  await client.configure('off');
+  result.resolve({token,protocol:3,installed:['sample.catalog'],trusted:true,remote:false});
+  await pending;
+  expect(sent.some(cmd=>cmd.installed)).toBe(false);
+});
+
+test('ответ другого сопряжения не разрешает доступ даже с правильным токеном', async()=>{
+  const sent=[];
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},
+    restore:async({token})=>({token,protocol:3,scope:'b'.repeat(64),installed:['sample.catalog'],trusted:true,remote:false})};
+  const client=androidActions(plugin,async cmd=>{sent.push(cmd);return {registration:'test'};},()=>{});
+  await client.restore('a'.repeat(64));
+  expect(sent.some(cmd=>cmd.installed)).toBe(false);
+});
+
+for (const fail of [true,false]) test('Стоп при потере сети, ошибка удаления = '+fail,async()=>{
+  const done=Promise.withResolvers();
+  let state,notice;
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},forget:()=>done.promise,
+    restore:async({token,scope})=>({token,scope,protocol:3,installed:['sample.catalog'],trusted:true,remote:false})};
+  const client=androidActions(plugin,async()=>({registration:'test'}),s=>notice=s,s=>state=s);
+  await client.restore('a'.repeat(64));
+  const stop=client.configure('off');
+  client.reset();
+  if (fail) done.reject(Error()); else done.resolve();
+  await stop;
+  expect(state.remembered).toBe(fail);
+  expect(notice).toContain(fail?'Не удалось удалить':'отозван');
+  await client.restore('a'.repeat(64));
+  expect(state.active).toBe(false);
+});
+
+test('ошибка удаления при нативном Стоп не превращается в временную паузу с авторегистрацией', async()=>{
+  let notify, current, state, attempts=0;
+  const notice=Promise.withResolvers(),scope='a'.repeat(64);
+  const plugin={
+    addListener:async(_,fn)=>{ notify=fn; return {remove(){}}; },
+    disable:async()=>{},
+    restore:async({token})=>{
+      attempts++;
+      current=token;
+      return {trusted:true,installed:[],protocol:4,allApps:true,scope,remote:false,token};
+    }
+  };
+  const client=androidActions(plugin,async()=>({registration:'once'}),
+    message=>{if(!state.active)notice.resolve(message);},s=>state=s);
+  await client.restore(scope);
+  notify({token:current,forgetFailed:true});
+  expect(await notice.promise).toContain('Не удалось удалить');
+  await client.restore(scope);
+  expect(attempts).toBe(1);
+  expect(state.active).toBe(false);
+});
+
+test('отзыв хода пока ждём androidCheck исключает выполнение без удаления доверия',async()=>{
+  const ready=Promise.withResolvers(), check=Promise.withResolvers();
+  let runs=0, token;
+  const revoked=[];
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},
+    restore:async o=>{token=o.token;return {...o,trusted:true,remote:true,protocol:4,installed:[],allApps:true}},
+    revokeTurn:async o=>{revoked.push(o);return {revoked:true}},
+    execute:async()=>{runs++;return {status:'blocked'}}};
+  const client=androidActions(plugin,async cmd=>{
+    if(cmd.installed)return {registration:'phone'};
+    if(cmd.type==='androidCheck'){ready.resolve();return check.promise}
+  },()=>{});
+  await client.restore('a'.repeat(64));
+  const turn=crypto.randomUUID();
+  const cmd={id:'a',target:'example.catalog',action:'open',trustTurn:turn,expires:Date.now()+5000};
+  const pending=client.receive(cmd);
+  await ready.promise;
+  await client.endTurn('other',turn);
+  expect(revoked).toEqual([]);
+  await client.endTurn('phone',turn);
+  check.resolve({allowed:true});
+  await pending;
+  expect(runs).toBe(0);
+  expect(revoked).toEqual([{token,trustTurn:turn}]);
+  expect(client.trustedRegistration()).toBe('phone');
+  await client.receive({...cmd,id:'b',trustTurn:crypto.randomUUID()});
+  expect(runs).toBe(1);
+});
+
+test('без Host локальный Стоп забывает выбор даже до восстановления',async()=>{
+  let deleted=0, state;
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},forget:async()=>{deleted++}};
+  const client=androidActions(plugin,async()=>{throw Error('offline')},()=>{},s=>state=s);
+  client.localTrust(true);
+  expect(state.remembered).toBe(true);
+  await client.configure('off');
+  expect(deleted).toBe(1);
+  expect(state.remembered).toBe(false);
+  await client.restore('a'.repeat(64));
+  expect(state.active).toBe(false);
+});
+
+test('смена условий объясняется даже после успешного удаления',async()=>{
+  for(const remembered of [false,true]){
+    let status;
+    const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},
+      restore:async()=>({trusted:false,reason:'changed',remembered})};
+    const client=androidActions(plugin,async()=>{},s=>status=s);
+    await client.restore('a'.repeat(64));
+    expect(status).toContain('Условия доступа изменились');
+    expect(status.includes('Стоп')).toBe(remembered);
+  }
+});
+
+test('при отказе нативного отзыва следующая команда не получает доступ',async()=>{
+  let disabled=0;
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{disabled++},
+    restore:async o=>({...o,trusted:true,remote:false,protocol:4,installed:[],allApps:true}),
+    revokeTurn:async()=>({revoked:false})};
+  const client=androidActions(plugin,async cmd=>cmd.installed ? {registration:'phone'} : {},()=>{});
+  await client.restore('b'.repeat(64));
+  expect(client.trustedRegistration()).toBe('phone');
+  await client.endTurn('phone',crypto.randomUUID());
+  expect(disabled).toBe(2);
+  await client.restore('b'.repeat(64));
+  expect(client.trustedRegistration()).toBeUndefined();
 });

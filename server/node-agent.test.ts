@@ -249,3 +249,70 @@ test('Node заменяет конфиг только явно, после ус�
     rmSync(home, { recursive: true, force: true });
   }
 }, 10000);
+
+test('Трей получает статус подключения, закрытие канала останавливает Node', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'node-desktop-'));
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return Response.json({ id:'desktop', token:'test' });
+    },
+    websocket: { message(socket) { socket.send(JSON.stringify({type:'ready'})); } },
+  });
+  const cli = (...args:string[]) => Bun.spawn([process.execPath, join(import.meta.dir,'node-agent.ts'), ...args], {
+    env:{HOME:home,USERPROFILE:home,PATH:home,SECRETARY_HARNESSES:'claude'},
+    stdin:'pipe',stdout:'pipe',stderr:'pipe',
+  });
+  let agent;
+  try {
+    const pair = cli('pair',server.url.origin);
+    pair.stdin.write('test'); pair.stdin.end();
+    expect(await pair.exited).toBe(0);
+    agent = cli('desktop');
+    const reader = agent.stdout.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value).trim()).toBe('online');
+    agent.stdin.end();
+    await until(()=>agent.exitCode !== null);
+    expect(agent.exitCode).toBe(0);
+  } finally {
+    agent?.kill();
+    server.stop(true);
+    rmSync(home,{recursive:true,force:true});
+  }
+});
+
+test('Mac wizard keeps a cancelled native operation exclusive across reconnects',async()=>{
+  const {MacWizard}=await import('./node-agent');
+  const original=globalThis.Worker;
+  const workers:FakeWorker[]=[];
+  class FakeWorker {
+    onmessage!:(event:{data:unknown})=>void;
+    cancelled!:Int32Array;
+    terminated=false;
+    constructor(){workers.push(this)}
+    postMessage(data:{cancelled:Int32Array}){this.cancelled=data.cancelled}
+    unref(){}
+    terminate(){this.terminated=true}
+  }
+  try {
+    globalThis.Worker=FakeWorker as unknown as typeof Worker;
+    const wizard=new MacWizard(), a={}, b={};
+    const replies:unknown[]=[];
+    const done=(value:unknown)=>replies.push(value);
+    wizard.start(a,'first','next',done);
+    wizard.cancel(b,'first');
+    wizard.cancel(a,'wrong');
+    expect(workers[0].cancelled[0]).toBe(0);
+    wizard.cancel(a);
+    expect(workers[0].cancelled[0]).toBe(1);
+    wizard.start(b,'second','next',done);
+    expect(workers).toHaveLength(1);
+    expect(replies).toEqual([null]);
+    workers[0].onmessage({data:'late'});
+    expect(workers[0].terminated).toBe(true);
+    wizard.start(b,'third','check',done);
+    workers[1].onmessage({data:'fresh'});
+    expect(replies).toEqual([null,'fresh']);
+  } finally {globalThis.Worker=original}
+});

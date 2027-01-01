@@ -1,3 +1,4 @@
+import {eventById,latestEvent,parseEventRow} from './event-archive';
 import type { Database } from 'bun:sqlite';
 import type { IsolatedProcedure } from './harness';
 import { taskOutcome } from './task-outcome';
@@ -587,16 +588,11 @@ export class Evolution {
     }
   }
   private example(e: Evidence) {
-    const row = this.db
-      .query(`SELECT json FROM events WHERE rowid=? AND session_id=?`)
-      .get(e.cursor, SECRETARY_ID) as any;
-    const result = JSON.parse(row.json);
-    const prev = this.db
-      .query(
-        `SELECT json FROM events WHERE session_id=? AND rowid<? AND json_extract(json,'$.type')='user' ORDER BY rowid DESC LIMIT 1`,
-      )
-      .get(SECRETARY_ID, e.cursor) as any;
-    const user = JSON.parse(prev.json);
+    const row = eventById(this.db,e.cursor);
+    const prev = latestEvent(this.db,SECRETARY_ID,'user',0,e.cursor);
+    if (!row || row.session_id !== SECRETARY_ID || !prev) reject();
+    const result = parseEventRow(row);
+    const user = parseEventRow(prev);
     if (
       !!result.summaryPilot === !!e.ordinary ||
       !!user.summaryPilot === !!e.ordinary ||

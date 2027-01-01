@@ -1,4 +1,8 @@
 <script>
+  import PhotoAlbum from './PhotoAlbum.svelte';
+  import { albumAttachments, ownerAttachments, seriesPhotos } from '../photo-albums.js';
+  import { fileUrl, isHtml, isMarkdown } from '../attachment.js';
+  import { reportNotice } from '../../../server/worker-notice.js';
   import { getContext } from 'svelte';
   import DownloadCard from './DownloadCard.svelte';
   const openArtifact = getContext('openArtifact');
@@ -7,6 +11,7 @@
   import { deliveryCaption } from '../pending-message.js';
   import StepJournal from './StepJournal.svelte';
   import AppCard from './AppCard.svelte';
+  import MarkdownViewer from './MarkdownViewer.svelte';
   import Markdown from './Markdown.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import MediaPlayer from './MediaPlayer.svelte';
@@ -34,17 +39,10 @@
   const isVideo = type => type.startsWith('video/');
   let viewed = $state(null);
   let htmlFile = $state(null);
-  const isHtml = file => /\.html$/i.test(file.name);
-  function openHtml(file) { htmlFile = file; }
-  const fileUrl = file => `/files/${file.id}/${encodeURIComponent(file.name)}`;
-
-  function shown(images) {
-    const photos = images.filter(image => image.file && isImage(image.type));
-    const explicit = images.some(image => image.originalId);
-    const previews = images
-      .filter(image => !image.file || !(isImage(image.type) || isVideo(image.type)))
-      .map(image => image.file ? image : { ...image, original: image.originalId ? images.find(file => file.file && file.id === image.originalId) : !explicit && !image.video ? photos.shift() : undefined });
-    return previews.concat(photos.filter(file => !previews.some(image => image.original === file)));
+  let documentFile = $state(null);
+  function openFile(file) {
+    if (isMarkdown(file)) documentFile = file;
+    else htmlFile = file;
   }
 
 </script>
@@ -53,10 +51,12 @@
   <span class="my-2 flex items-center gap-2 rounded bg-neutral-700 px-3 py-2">
     <Icon name="file" class="size-6 shrink-0" />
     <span>
-      <span class="block break-all">{file.name}</span>
+      {#if file.id && isMarkdown(file)}
+        <button type="button" class="min-h-11 break-all text-left underline" onclick={() => openFile(file)}>{file.name}</button>
+      {:else}<span class="block break-all">{file.name}</span>{/if}
       <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
       {#if file.id}
-        {#if isHtml(file)}<button type="button" class="block underline" onclick={() => openHtml(file)}>Открыть</button>{/if}
+        {#if isHtml(file)}<button type="button" class="block underline" onclick={() => openFile(file)}>Открыть</button>{/if}
         <a class="block underline" href={fileUrl(file) + '?download'} download={file.name}>Скачать</a>
       {/if}
     </span>
@@ -90,9 +90,14 @@
       <div class="h-px flex-1 bg-neutral-800"></div>
     </div>
   {:else if m.kind === 'report'}
-    <div class="flex justify-start">
-      <Report message={m} session={sessions.find(s => s.id === m.report.id)} {onselect} />
-    </div>
+    {@const notice = reportNotice(m.text)}
+    {#if notice}
+      <div class="max-w-[85%] min-w-0 px-1"><p class="answer whitespace-pre-wrap break-words">{notice}</p></div>
+    {:else}
+      <div class="flex justify-start">
+        <Report message={m} session={sessions.find(s => s.id === m.report.id)} {onselect} />
+      </div>
+    {/if}
     {#if m.sendNow && onsendQueued}
       <button type="button" class="btn-ghost min-h-11 text-xs" disabled={!connected} onclick={() => onsendQueued(m.queueId)}>Отправить сейчас</button>
     {/if}
@@ -130,8 +135,9 @@
       {/if}
     </div>
   {:else if m.kind === 'user' || m.kind === 'cancelled' || m.kind === 'uncertain' || m.kind === 'preparing'}
-    {@const body = m.reportText ?? m.text}
+    {@const body = reportNotice(m.reportText) ?? m.reportText ?? m.text}
     {@const voice = parseVoice(body)}
+    {@const attachments = ownerAttachments(m.images)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
       {#if m.report}<span class="text-xs text-neutral-500">Отчёт #{m.report.id}</span>{/if}
@@ -147,28 +153,29 @@
         {/if}
         {#if video.transcript}<span class="flex max-w-[80%] gap-1.5 text-sm text-neutral-400"><Icon name="microphone" class="mt-0.5 size-3.5 shrink-0" />{video.transcript}</span>{/if}
       {:else}
-        {@const attachments = shown(m.images).filter(image => !image.video || image.video === true || image.video.time === 0)}
-        {@const album = attachments.filter(image => !image.file && !image.video).length > 1}
         <div class="max-w-[85%] whitespace-normal break-words rounded-2xl rounded-br-md bg-neutral-800 px-4 py-2.5 text-[15px] leading-relaxed text-neutral-100 {m.kind === 'cancelled' ? 'line-through opacity-50' : ''}">
-          <div class={album ? 'flex max-w-96 flex-wrap gap-1' : 'contents'}>
+          <div class="contents">
             {#each attachments as image}
-              {#if image.file}
+              {#if image.photos}
+                <PhotoAlbum photos={image.photos} />
+              {:else if image.file}
                 {@render attachment(image)}
               {:else if image.video}
                 {@const src = image.original ? fileUrl(image.original) : videoFile ? fileUrl(videoFile) : image.url}
-                <span class="relative my-2 block w-fit">
+                {@const poster = image.data ? `data:${image.type};base64,${image.data}` : ''}
+                <span class="relative my-2 block w-fit max-w-full">
                   {#if src}
-                    <MediaPlayer {src} video />
+                    <MediaPlayer {src} video {poster} file={image.original || videoFile} />
                   {:else}
                     <img class="max-h-80 max-w-full rounded-lg" src={'data:' + image.type + ';base64,' + image.data} alt="Кадр видео" />
+                    <span class="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+                      <Icon name="video" class="size-3.5" />{image.video.seconds ? duration(image.video.seconds) : 'Видео'}
+                    </span>
                   {/if}
-                  <span class="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
-                    <Icon name="video" class="size-3.5" />{image.video.seconds ? duration(image.video.seconds) : 'Видео'}
-                  </span>
                 </span>
               {:else}
                 {@const thumbnail = image.url || 'data:' + image.type + ';base64,' + image.data}
-                <ChatImage src={thumbnail} original={image.original?.id && fileUrl(image.original)} name={image.original?.name || image.name} {album}>
+                <ChatImage fill={attachments.length > 1} src={thumbnail} original={image.original?.id && fileUrl(image.original)} name={image.original?.name || image.name}>
                   {#snippet fallback()}
                     {#if image.original}{@render attachment(image.original)}{:else}Нет превью{/if}
                   {/snippet}
@@ -187,25 +194,26 @@
         </div>
       {/if}
       {#if !m.report && (m.kind === 'user' || m.acknowledged)}
-        <Receipt onmemory={remember} message={m} />
-      {/if}
-      {#if m.deliveryLabel}
-        <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
-      {/if}
-      {#if m.kind === 'preparing' && (!m.cleanLocal || m.error)}
-        <span role="status" class="max-w-[90%] break-all text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{#if connected && !m.error && !m.dispatching && !m.acknowledged && m.uploadedCount != null}
-            <progress class="mr-2 w-20 accent-violet-400" max={m.images.length} value={m.uploadedCount || undefined}></progress>
-            Загружено {m.uploadedCount} из {m.images.length}
-          {:else}{deliveryCaption(m, connected)}{/if}</span>
+        <div class="flex flex-wrap items-center justify-end gap-1 text-xs text-neutral-400">
+          {#if m.deliveryLabel}<span role="status">{m.deliveryLabel}</span>{/if}
+          <Receipt onmemory={remember} message={m} />
+        </div>
+      {:else if m.kind === 'preparing'}
+        <div class="flex max-w-[90%] items-center gap-1 text-right text-xs text-neutral-400">
+          {#if !m.cleanLocal || m.error}<span role="status" class="break-words [overflow-wrap:anywhere]" class:text-red-400={m.error}>{deliveryCaption(m, connected)}</span>{/if}
+          {#if m.cancellable}
+            <details>
+              <summary aria-label="Действия с сообщением" class="cursor-pointer list-none px-2 py-1">•••</summary>
+              <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
+            </details>
+          {/if}
+        </div>
       {/if}
       {#if m.kind === 'cancelled'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отправка отменена'}</span>{/if}
       {#if m.kind === 'cancelled' && m.canRetryPhoto && m.retryPhotoId && m.clientMessageId && !m.report && !voice}
         <RetryPhoto {sessionId} message={m} {connected} />
       {/if}
-      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
-      {#if m.kind === 'preparing' && m.cancellable}
-        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
-      {/if}
+      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">{m.agentReceived ? 'Исполнитель подтвердил приём' : m.hostReceived ? 'Host принял · приём исполнителем не подтверждён' : 'Доставка не подтверждена'}</span>{/if}
       {#if m.kind === 'preparing' && m.error}
         <div class="flex flex-wrap justify-end gap-1">
           {#if m.canRetry}<button class="btn-ghost min-h-10 text-sm text-violet-300" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>{/if}
@@ -223,13 +231,15 @@
   {:else if m.kind === 'visual'}
     <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
-    <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
+    <div class="max-w-[85%] min-w-0 px-1"><p class="stream-answer whitespace-pre-wrap break-words text-[15px] leading-relaxed">{m.text}</p></div>
+  {:else if m.kind === 'error' && m.resourceNotice}
+    <div class="max-w-[85%] min-w-0 px-1"><p class="answer whitespace-pre-wrap break-words">{m.text}</p></div>
   {:else if m.kind === 'error'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}
     <div class="flex justify-start">
       <div class="max-w-[85%] min-w-0 px-1">
-        <div bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
+        <div class="answer" bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress && !m.albumItems ? m.cursor : undefined}>
           {#if m.preview?.id}
             <AppCard preview={m.preview} />
           {:else if m.preview}
@@ -238,24 +248,41 @@
               <a class="rounded-lg bg-neutral-700 px-3 py-2 hover:bg-neutral-600" href={m.preview.url} target="_blank" rel="noopener noreferrer">Открыть</a>
             </div>
           {/if}
-          {#each m.files || [] as file}
-            {@const src = fileUrl(file)}
-            <div class="mb-3 flex flex-col items-start gap-2">
-              {#snippet download()}
-                <DownloadCard {file} />
-              {/snippet}
-              {#if isImage(file.type)}
-                <ChatImage {src} original={src} name={file.name} fallback={download} />
-              {:else}
-                {#if isVideo(file.type)}
-                  <MediaPlayer {src} video />
-                {:else if file.type.startsWith('audio/')}
-                  <MediaPlayer {src} title={file.name} />
+          {#if m.albumItems}
+            <PhotoAlbum photos={seriesPhotos(m.albumItems)} />
+          {/if}
+          {#each m.albumItems ? [] : albumAttachments(m.files || []) as file}
+            {#if file.photos}
+              <PhotoAlbum photos={file.photos} />
+            {:else}
+              {@const src = fileUrl(file)}
+              <div class="mb-3 flex flex-col items-start gap-2">
+                {#snippet download()}
+                  <DownloadCard {file} />
+                {/snippet}
+                {#if isImage(file.type)}
+                  <div class="relative max-w-full">
+                    <ChatImage {src} original={src} name={file.name} fallback={download}>
+                      {#snippet overlay()}<DownloadCard {file} compact />{/snippet}
+                    </ChatImage>
+                  </div>
+                  {#if file.caption}<span class="whitespace-pre-wrap [overflow-wrap:anywhere]">{file.caption}</span>{/if}
+                {:else if isVideo(file.type) || file.type.startsWith('audio/')}
+                  <MediaPlayer {src} {file} video={isVideo(file.type)} title={file.name} />
+                {:else if isMarkdown(file)}
+                  <div class="flex max-w-full items-center gap-2 rounded-xl bg-neutral-800 p-2">
+                    <button type="button" class="min-h-11 min-w-0 cursor-pointer px-2 text-left" onclick={() => openFile(file)}>
+                      <span class="block break-all text-sm text-neutral-100">{file.name}</span>
+                      <span class="text-xs text-neutral-400">Открыть Markdown · {fileSize(file.size)}</span>
+                    </button>
+                    <DownloadCard {file} compact />
+                  </div>
+                {:else}
+                  {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openFile(file)}>Открыть</button>{/if}
+                  {@render download()}
                 {/if}
-                {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openHtml(file)}>Открыть</button>{/if}
-                {@render download()}
-              {/if}
-            </div>
+              </div>
+            {/if}
           {/each}
           {#if m.text}<Markdown text={m.text} />{/if}
         </div>
@@ -264,6 +291,10 @@
     </div>
   {/if}
 </div>
+
+{#if documentFile}
+  <MarkdownViewer file={documentFile} onclose={() => documentFile = null} />
+{/if}
 
 {#if viewed}
   <ImageViewer {...viewed} onclose={() => viewed = null} />
@@ -279,3 +310,26 @@
     <iframe title={htmlFile.name} sandbox="allow-scripts" src={fileUrl(htmlFile) + '?preview'} class="min-h-0 w-full flex-1 bg-white"></iframe>
   </div>
 {/if}
+
+<style>
+  .stream-answer, .answer > :global(.md) {
+    width: fit-content;
+    max-width: 100%;
+    padding: 10px 15px;
+    position: relative;
+    border-radius: 17px;
+    background-color: #1b1b1b;
+
+    &::after {
+      content: '';
+      position: absolute;
+      bottom: 0;
+      left: -6px;
+      width: 22px;
+      height: 18px;
+      background: inherit;
+      clip-path: path('M6 0 C6 10 5 14 0 18 Q9 18 15 13 L22 0 Z');
+      pointer-events: none;
+    }
+  }
+</style>

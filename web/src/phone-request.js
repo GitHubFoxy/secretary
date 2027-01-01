@@ -1,4 +1,4 @@
-import {phoneCommand} from '../../server/android-command.js';
+import {phoneCommand, trustedRequest} from '../../server/android-command.js';
 
 const rostics = /rostic(?:['’]?s)?|ростик/iu;
 export function phoneRequest(text) {
@@ -11,15 +11,23 @@ export function needsRostics(text, apps) {
   return rostics.test(text) && !apps.includes('ru.kfc.kfc_delivery');
 }
 
-export function phoneRoute(text, {eligible,ready,apps,host,allApps}, restricted) {
+// Offer a shortcut without intercepting an ordinary chat message.
+export function offerMenu(text, {eligible, apk, active, pending}, restricted) {
+  return !!(eligible && apk && !restricted && !active && !pending && rostics.test(text) &&
+    /^(?:открой|покажи|посмотри|проверь|сравни|прочитай)\s/iu.test(text) &&
+    /(?:меню|цен[ыу]|купоны)/iu.test(text) && !/сайт|интернет|онлайн|браузер|https?:|\n/iu.test(text));
+}
+
+export function phoneRoute(text, {eligible,ready,apps,host,allApps,trusted,trustHost}, restricted) {
   const cmd = phoneCommand(text);
   if (cmd === 'off') return 'off';
   if (cmd) {
     if (cmd === 'invalid' || !eligible || restricted) return 'blocked';
     return host ? cmd : 'profile';
   }
-  if (!eligible || !phoneRequest(text)) return;
+  if (!eligible || !(phoneRequest(text) || (trustHost && trustedRequest(text)))) return;
   if (restricted) return 'blocked';
+  if (trusted && host) return;
   if (!host || !ready || (!allApps && needsRostics(text, apps))) return 'profile';
 }
 

@@ -1,6 +1,7 @@
+import { reportNotice, workerReport } from './worker-notice.js';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
+import { validatePage, chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
 
 test('события обоих harness превращаются в сообщения чата', () => {
   expect(chatMessage({ type: 'result', result: 'ответ', usage: {} })).toEqual({ kind: 'agent', text: 'ответ' });
@@ -269,5 +270,85 @@ test('история отличает скрытое продолжение от
   expect(limit).toMatchObject({kind:'error', journalSince:6});
   expect(journalStart(db, 1, 10, undefined)).toBe(limit?.kind === 'error' && limit.journalSince);
   expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
+  db.close();
+});
+
+test('ресурсная остановка в чате сохраняет доставку и объясняет следующий шаг без технических деталей', () => {
+  for (const phase of ['START','RUN']) {
+    for (const code of ['MEMORY_RESERVE','TASK_RESERVE','ISOLATION','OOM','ENOMEM','ENOSPC','EDQUOT','EMFILE','ENFILE']) {
+      const m = chatMessage({type:'error',message:'WORKER_RESOURCE_'+phase+'_'+code,clientMessageIds:['abc']});
+      expect(m).toMatchObject({kind:'error',resourceNotice:true,clientMessageIds:['abc']});
+      if (m?.kind !== 'error') throw Error('missing notice');
+      expect(m.text).toStartWith(phase === 'START' ? 'Не удалось начать работу.' : 'Работа остановилась.');
+      expect(m.text).not.toMatch(/ошибка|worker|[A-Z_0-9]|ядро|лимит/i);
+      expect(m.text).toContain('Можно');
+      const report = workerReport(code,phase === 'RUN');
+      expect(reportNotice(report)).toBe(m.text);
+      expect(reportNotice(workerReport(code,phase === 'RUN','Specialist'))).toBe(m.text);
+      expect(reportNotice(report+' другое сообщение')).toBeUndefined();
+    }
+  }
+  const ordinary = chatMessage({type:'error',message:'WORKER_RESOURCE_RUN_ENOMEM private'});
+  expect(ordinary).not.toHaveProperty('resourceNotice');
+  expect(JSON.stringify(ordinary)).not.toContain('private');
+});
+
+test('history validation covers changed content even when the last cursor does not move', () => {
+  const page = {messages:[{kind:'user' as const, text:'а'.repeat(1500), cursor:1}],hasMore:false};
+  const first = validatePage(page, '');
+  if (!('version' in first)) throw Error('missing version');
+  expect(validatePage(page, first.version)).toEqual({version:first.version, unchanged:true});
+  page.messages[0].text += 'б';
+  expect(validatePage(page, first.version)).toMatchObject(page);
+  expect(validatePage(page, undefined)).toEqual(page);
+});
+
+test('only an exact overlapping suffix can replace a full history window', () => {
+  const page = (...ids:number[]) => ({messages:ids.map(cursor => ({cursor,kind:'user' as const,text:'x'.repeat(1100)})),hasMore:true});
+  const first = validatePage(page(1,4,8), '', 9);
+  if (!('version' in first)) throw Error('missing version');
+  const next = page(4,8,11);
+  expect(validatePage(next, first.version, 9)).toMatchObject({base:first.version,keep:2,messages:[next.messages[2]]});
+  expect(validatePage(next, first.version, 10)).toMatchObject(next);
+  expect(validatePage(next, 'missing', 9)).toMatchObject(next);
+  expect(validatePage(page(11,12), first.version, 9)).toMatchObject(page(11,12));
+  next.messages[1].text += '!';
+  expect(validatePage(next, first.version, 9)).toMatchObject(next);
+});
+
+test('oversized history stays outside the cross-thread cache', () => {
+  const page = {messages:[{kind:'user' as const, text:'x'.repeat(1024 * 1024), cursor:9}], hasMore:false};
+  expect(validatePage(page, '', 5)).toBe(page);
+});
+
+test('only the poster travels to chat, without dropping agent frames or unrelated images', () => {
+  const db = new Database(':memory:');
+  const frames = [0,2,4].map(time=>({originalId:'clip',video:{seconds:6,time},type:'image/webp',data:'AA=='}));
+  const photo = {type:'image/jpeg',data:'AA=='};
+  const event = {type:'user',images:[...frames,photo], message:{content:'video'}};
+  expect(chatMessage(event,'',1,db)).toMatchObject({images:[frames[0],photo]});
+  expect(chatMessage(event)).toMatchObject({images:[...frames,photo]});
+  db.close();
+});
+
+test('устаревшая неопределённость сверяется за пределами страницы и только в своём чате', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE events(session_id INTEGER,json TEXT,time TEXT)');
+  db.run('CREATE TABLE message_receipts(session_id INTEGER,id TEXT,pending_id INTEGER,digest TEXT)');
+  const add=(id:number,event:object)=>db.run('INSERT INTO events VALUES(?,?,?)',[id,JSON.stringify(event),'']);
+  const clientMessageId=crypto.randomUUID();
+  const uncertain={type:'delivery_uncertain',clientMessageId,text:'пример',queueId:1};
+  const accepted={type:'user',clientMessageId,message:{content:'пример'},queueId:1};
+  add(1,uncertain);
+  add(2,accepted);
+  db.run("INSERT INTO message_receipts VALUES(1,?,1,'test')",[clientMessageId]);
+  expect(chatPage(db,1).messages[0]).toMatchObject({kind:'uncertain',hostReceived:true});
+  for(let i=0;i<24;i++) add(1,{type:'owner_reply',text:'ответ'});
+  add(1,accepted);
+  expect(chatPage(db,1,2).messages).toHaveLength(0);
+  expect(chatPage(db,1,undefined,undefined,false,[1,2]).deliveryUpdates).toEqual([{clientMessageId,cursor:1,superseded:true}]);
+  add(1,{type:'delivery_uncertain',text:'пример'});
+  expect(chatPage(db,1).messages.at(-1)).toMatchObject({kind:'uncertain'});
+  expect(db.query('SELECT count(*) n FROM events').get()).toEqual({n:28});
   db.close();
 });

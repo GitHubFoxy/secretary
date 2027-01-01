@@ -1,6 +1,6 @@
 import { slashCommands, refreshCommands, type SlashCommand } from './commands';
 import { hostDenial } from './model-policy';
-import { isInternal, SECRETARY_ID } from './session';
+import { isInternal, SECRETARY_ID } from './session-id';
 import type { Sessions } from './sessions';
 
 const sources = new Map([

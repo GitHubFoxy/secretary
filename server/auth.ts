@@ -1,9 +1,13 @@
+import { openConnect } from './connect';
 import { Database } from 'bun:sqlite';
 import { randomBytes, randomInt, createHash } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+
+export const sessionCookie = (token:string) =>
+  `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`;
 
 export function openAuth(folder: string) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -23,6 +27,11 @@ export function openAuth(folder: string) {
     })();
     return `${code.slice(0, 4)}-${code.slice(4)}`;
   }
+  function issue() {
+    const token = randomBytes(32).toString('hex');
+    db.run('INSERT INTO devices VALUES (?)', [hash(token)]);
+    return token;
+  }
   function pair(input: string, client: string) {
     const code = input.toUpperCase().replaceAll('-', '').trim();
     return db.transaction(() => {
@@ -34,14 +43,12 @@ export function openAuth(folder: string) {
       if (!/^[A-Z2-9]{8}$/.test(code)) return null;
       const result = db.query('DELETE FROM pairing WHERE code = ? AND expires > ?').run(hash(code), Date.now());
       if (!result.changes) return null;
-      const token = randomBytes(32).toString('hex');
-      db.run('INSERT INTO devices VALUES (?)', [hash(token)]);
-      return token;
+      return issue();
     })();
   }
   function identity(request: Request) {
     const token = request.headers.get('cookie')?.match(/(?:^|;\s*)secretary=([a-f0-9]{64})(?:;|$)/)?.[1];
-    return token && db.query('SELECT 1 FROM devices WHERE token = ?').get(hash(token)) ? hash(token) : null;
+    return token && active(hash(token)) ? hash(token) : null;
   }
   function pairedDevice(request: Request) {
     const token = request.headers.get('cookie')?.match(/(?:^|;\s*)secretary=([a-f0-9]{64})(?:;|$)/)?.[1];
@@ -49,7 +56,10 @@ export function openAuth(folder: string) {
     const row=db.query('SELECT rowid AS id FROM devices WHERE token = ?').get(hash(token)) as {id:number}|null;
     return row ? 'device-'+row.id : undefined;
   }
-  return {identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
+  const connect = openConnect(db, identity, () => sessionCookie(issue()));
+  function uploadScope(identity:string) { return hash('upload:' + identity); }
+  function active(identity:string) { return !!db.query('SELECT 1 FROM devices WHERE token = ?').get(identity); }
+  return {connect, uploadScope, active, identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
 }
 
 let defaultAuth: ReturnType<typeof openAuth> | undefined;

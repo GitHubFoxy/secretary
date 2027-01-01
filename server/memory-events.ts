@@ -11,7 +11,7 @@ export class MemoryEvents {
 
   filter(event: any) {
     const update = event.params?.update;
-    if (update?.sessionUpdate === 'tool_call' && /memory_search|commitments/i.test(update.title)) {
+    if (update?.sessionUpdate === 'tool_call' && /memory_search|memory_propose|commitments/i.test(update.title)) {
       this.calls.add(update.toolCallId);
     }
     if (update?.toolCallId && this.calls.has(update.toolCallId)) return;
@@ -25,16 +25,17 @@ export class MemoryEvents {
     const blocks = event.message?.content;
     if (Array.isArray(blocks)) {
       for (const block of blocks) {
-        if (block?.type === 'tool_use' && ['mcp__secretary__memory_search','mcp__secretary__commitments'].includes(block.name))
+        if (block?.type === 'tool_use' && ['mcp__secretary__memory_propose','mcp__secretary__memory_search','mcp__secretary__commitments'].includes(block.name))
           this.calls.add(block.id);
       }
+      if (blocks.some(b => b?.type === 'tool_use' && b.name==='mcp__secretary__memory_propose')) return;
       if (blocks.some(b => b?.type === 'tool_result' && this.calls.has(b.tool_use_id))) return;
     }
     const item = event.params?.item;
-    if (item?.type === 'mcpToolCall' && ['memory_search','commitments'].includes(item.tool)) {
+    if (item?.type === 'mcpToolCall' && ['memory_search','memory_propose','commitments'].includes(item.tool)) {
       return;
     }
-    if (!this.privateInput) return event;
+    if (!this.privateInput && !event.params?.turn?.items) return event;
     // Diagnostic text may contain even a partial quotation. Never persist it.
     const message = 'Ошибка исполнителя при работе с памятью';
     if (event.is_error) return {type:'result',is_error:true,result:message};
@@ -54,7 +55,7 @@ export class MemoryEvents {
     }
     // A terminal Codex frame may contain the entire list of completed items.
     return JSON.parse(JSON.stringify(event, (_, value) => {
-      if (value?.type === 'mcpToolCall' && ['memory_search','commitments'].includes(value.tool)) return undefined;
+      if (value?.type === 'mcpToolCall' && ['memory_search','memory_propose','commitments'].includes(value.tool)) return undefined;
       if (typeof value !== 'string') return value;
       if (this.input) value = value.replaceAll(this.input, '');
       return value;
