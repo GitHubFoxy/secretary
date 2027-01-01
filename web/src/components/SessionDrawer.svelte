@@ -4,7 +4,6 @@
   import { machineInfo } from '../nodes.js';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
-  import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
   let { unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
@@ -196,9 +195,7 @@
     {/snippet}
     {@render menuItem('machine', 'Подключить машину', onmachines)}
     {@render menuItem('apps', 'Приложения', onapps)}
-    {#if Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Downloads')}
-      {@render menuItem('download', 'Загрузки', ondownloads)}
-    {/if}
+    {@render menuItem('download', 'Загрузки', ondownloads)}
     <div class="flex items-center gap-1 border-t border-neutral-900 p-2">
       <button class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-neutral-900" title="Настройки" onclick={onprofile}>
         <span class="grid size-8 shrink-0 place-items-center rounded-full bg-neutral-800 text-sm font-medium text-neutral-100" aria-hidden="true">{ownerInitial(ownerName)}</span>

@@ -23,6 +23,11 @@ export class Skills {
   }
   list() { const dir = `${this.root}/skills`; return existsSync(dir) ? readdirSync(dir).filter(n => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(n) && existsSync(this.file(n))) : []; }
   read(name: string) { const file = this.file(name); return existsSync(file) ? readFileSync(file, 'utf8') : null; }
+  hasProposal(name:string) {
+    const dir = `${this.root}/skill-proposals`;
+    return existsSync(dir) && readdirSync(dir).some(file =>
+      /^[a-f0-9-]{36}\.json$/.test(file) && this.load(file.slice(0,-5)).name===name);
+  }
   propose(session: number, name: string, content: string, reason: string) {
     this.writable(name);
     if (typeof content !== 'string' || !content.trim() || typeof reason !== 'string' || !reason.trim()) throw new Error('Укажите содержимое и причину');

@@ -232,3 +232,222 @@ test('При переподключении плашка включённого 
   await phone.connect();
   expect(phone.notice).toContain('Действия включены');
 });
+
+test('v2 связывает результат с полным запросом и передаёт только разрешённые поля', async () => {
+  const commands = [], calls = [], ready = Promise.withResolvers();
+  const screen = crypto.randomUUID();
+  const elements = [{id:'search', label:'Поиск', actions:['input']}];
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token, protocol:2, installed:['rostics_demo']}),
+    execute:async args => {
+      calls.push(args);
+      return {status:'verified', screen, elements, extra:'private'};
+    },
+  }, async cmd => {
+    commands.push(cmd);
+    return cmd.type === 'androidCheck' ? {allowed:true} : {registration:'test'};
+  }, ready.resolve);
+  client.handle('/android on');
+  await ready.promise;
+  expect(commands.at(-1)).toEqual({type:'androidState', installed:['rostics_demo'], protocol:2});
+  const frame = {id:crypto.randomUUID(), target:'rostics_demo', action:'input', expires:Date.now()+5000,
+    screen:crypto.randomUUID(), element:'search', text:'Острый'};
+  await client.receive({...frame, type:'android_action', token:'unexpected'});
+  for (const change of [{screen}, {element:'other'}, {text:'Другой'}]) await client.receive({...frame, ...change});
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject(frame);
+  expect(calls[0].token).not.toBe('unexpected');
+  expect(commands.filter(c => c.type === 'androidReply')).toEqual([
+    {type:'androidReply', id:frame.id, status:'verified', screen, elements},
+  ]);
+});
+
+test('смена чата отзывает регистрацию и отменяет ожидающий диалог', async () => {
+  const p = phone();
+  await p.on();
+  p.client.leaveSession();
+  expect(p.devices()).toBe(0);
+  p.on();
+  const token = await p.opened.promise;
+  p.client.leaveSession();
+  p.dialog.resolve({token, installed:['telegram']});
+  await p.dialog.promise;
+  expect(p.devices()).toBe(0);
+  expect(p.client.handle('Открой Telegram')).toBe(false);
+});
+
+test('смена чата до ответа Host не даёт начать новый запрос согласия', async () => {
+  const barrier = Promise.withResolvers();
+  let asked = 0;
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => { asked++; return {token, installed:['youtube']}; },
+  }, () => barrier.promise, () => {});
+  client.handle('/android on');
+  client.leaveSession();
+  barrier.resolve();
+  await Bun.sleep(0);
+  expect(asked).toBe(0);
+});
+
+test('отзыв во время проверки хода не позволяет выполнить отложенную команду', async () => {
+  const ready = Promise.withResolvers(), check = Promise.withResolvers();
+  let calls = 0;
+  const replies = [];
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token, protocol:2, installed:['rostics_demo']}),
+    execute:async () => { calls++; return {status:'verified', screen:crypto.randomUUID()}; },
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return calls ? check.promise : {allowed:true};
+    if (cmd.type === 'androidReply') replies.push(cmd.status);
+    return {registration:'current'};
+  }, ready.resolve);
+  client.handle('/android on');
+  await ready.promise;
+  const open = id => client.receive({id, target:'rostics_demo', action:'open', expires:Date.now()+5000});
+  client.revokedByHost('previous');
+  await open('first');
+  expect(replies).toEqual(['unverified']);
+  const pending = open('delayed');
+  client.revokedByHost('current');
+  check.resolve({allowed:true});
+  await pending;
+  expect(calls).toBe(1);
+});
+
+test('выбранные пакеты требуют v3, проверку хода и отзываются с завершением хода', async () => {
+  const ready = Promise.withResolvers(), target = 'org.example.catalog';
+  const actions = [], results = [];
+  let allowed = false;
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token,protocol}) => ({token,protocol,installed:[target]}),
+    execute:async ({action}) => { actions.push(action); return {status:'verified',screen:crypto.randomUUID(),elements:[]}; },
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return {allowed};
+    if (cmd.type === 'androidReply') results.push(cmd.status);
+    if (cmd.protocol === 3) return {registration:'test'};
+  }, ready.resolve);
+  expect(client.handle('/android apps', true)).toBe(false);
+  client.handle('/android apps');
+  expect(await ready.promise).toContain(target);
+  expect(client.takeMessageRegistration()).toBe("test");
+  expect(client.takeMessageRegistration()).toBeUndefined();
+  const open = (pkg = target) => client.receive({id:crypto.randomUUID(), target:pkg, action:'open', expires:Date.now()+5000});
+  await open();
+  allowed = true;
+  await open('org.other.catalog');
+  await open();
+  client.revokedByHost('test');
+  await open();
+  expect(actions).toEqual(['open']);
+  expect(results).toEqual(['blocked','blocked','verified','blocked']);
+});
+
+test('прежний APK не может заменить выбор пакетов режимом жестов', async () => {
+  const ready = Promise.withResolvers();
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token,protocol:2,installed:['telegram']}),
+  }, async () => ({}), ready.resolve);
+  client.handle('/android apps');
+  expect(await ready.promise).toContain('Обновите APK');
+});
+
+test('все приложения требуют отдельного согласия, не раскрывают список и не переживают отзыв', async () => {
+  const unknown = 'example.installed.later';
+  const registrations = [], actions = [];
+  let state, consent;
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token,...consent}),
+    execute:async ({target}) => {
+      actions.push(target);
+      return {status:'verified',screen:crypto.randomUUID(),elements:[]};
+    },
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return {allowed:true};
+    if (cmd.type === 'androidState' && cmd.installed) {
+      registrations.push(cmd);
+      return {registration:'once'};
+    }
+  }, () => {}, s => state = s);
+  const open = () => client.receive({id:crypto.randomUUID(),target:unknown,action:'open',expires:Date.now()+5000});
+  consent = {protocol:3,installed:['example.selected']};
+  await client.configure('all');
+  expect(state.active).toBe(false);
+  await client.configure('apps');
+  await open();
+  expect(actions).toEqual([]);
+  await client.configure('off');
+  consent = {protocol:4,installed:[],allApps:true};
+  await client.configure('apps');
+  expect(state.active).toBe(false);
+  await client.configure('all');
+  expect(state.allApps).toBe(true);
+  expect(client.takeMessageRegistration()).toBe('once');
+  expect(client.takeMessageRegistration()).toBeUndefined();
+  await open();
+  client.revokedByHost('once');
+  await open();
+  expect(actions).toEqual([unknown]);
+  expect(state.allApps).toBe(false);
+  expect(registrations).toEqual([
+    {type:'androidState',protocol:3,installed:['example.selected']},
+    {type:'androidState',protocol:4,installed:[],allApps:true},
+  ]);
+  consent.installed = [unknown];
+  await client.configure('all');
+  expect(registrations).toHaveLength(2);
+});
+
+test('inspect передаёт только код отказа, без текста и дерева экрана', async () => {
+  const replies = [];
+  let reason = 'screen_changed';
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token,protocol:4,installed:[],allApps:true}),
+    execute:async () => ({status:reason==='expired'?'unverified':'blocked',reason,raw:'private',elements:['private']}),
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return {allowed:true};
+    if (cmd.type === 'androidState') return {registration:'once'};
+    if (cmd.type === 'androidReply') replies.push(cmd);
+  }, () => {});
+  await client.configure('all');
+  const inspect = id => client.receive({id,target:'org.example.catalog',action:'inspect',expires:Date.now()+5000});
+  await inspect('1');
+  reason = 'private';
+  await inspect('2');
+  reason = 'not_ready';
+  await inspect('3');
+  reason = 'expired';
+  await inspect('4');
+  expect(replies).toEqual([
+    {type:'androidReply',id:'1',status:'blocked',reason:'screen_changed'},
+    {type:'androidReply',id:'2',status:'blocked'},
+    {type:'androidReply',id:'3',status:'blocked',reason:'not_ready'},
+    {type:'androidReply',id:'4',status:'unverified',reason:'expired'},
+  ]);
+});
+
+test('кадр разрешается отдельно и не переотправляется при повторе ID', async () => {
+  const replies=[], target='sample.catalog';
+  let reads=0;
+  const client=androidActions({
+    addListener:async()=>({remove(){}}),disable:async()=>{},
+    enable:async opts=>({...opts,installed:[target]}),
+    execute:async()=>{reads++;return {status:'verified',image:'frame',more:true,raw:'private'};},
+  },async cmd=>{
+    if(cmd.type==='androidCheck')return {allowed:true};
+    if(cmd.type==='androidState' && cmd.screenshot)return {registration:'once'};
+    if(cmd.type==='androidReply')replies.push(cmd);
+  },()=>{});
+  await client.configure('frames');
+  const frame={id:'a',target,action:'screenshot',expires:Date.now()+15000};
+  await client.receive(frame);
+  await client.receive(frame);
+  expect(reads).toBe(1);
+  expect(replies).toEqual([{type:'androidReply',id:'a',status:'verified',image:'frame',more:true}]);
+});
