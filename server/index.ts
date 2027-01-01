@@ -1,3 +1,4 @@
+import {reconcileAssignments} from './assignment-watch';
 import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
 import { geoResponse } from './geo';
@@ -25,7 +26,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -102,8 +103,12 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
-    const message = chatMessage(event, time, session.id, db);
-    if (cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (clean && event.type === 'agent_preview') return;
+    if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:session.queue.list(true)});
+    const raw = chatMessage(event, time, session.id, db);
+    const message = clean ? cleanMessage(db, event, raw, cursor) : raw;
+    if (!clean && cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
       message.journalSince = journalStart(db, session.id, cursor, session.runningSince);
     }
     if (event.callId && event.type === 'agent_preview') return;
@@ -228,10 +233,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
-    if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...page,queue: session.queue.list()};
+    return {...page,queue: session.queue.list(clean)};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -299,7 +305,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   speechWarm: async (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); return {smartTurn:await hasSmartTurn()}; },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
   stop: cmd => { if (!sessions.get(cmd.id).info.group_lead) stopSpeech(); sessions.stop(cmd.id); },
-  interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
+  interrupt: cmd => {
+    const accepted = sessions.get(cmd.id).interrupt(cmd.requestId);
+    if (accepted) stopSpeech();
+    return {accepted};
+  },
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
   delete: cmd => { sessions.delete(cmd.id); },
@@ -323,14 +333,14 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      const {device,identity}=socket.data;
+      const {device,identity,failureProfile}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
       const hello = replyHello(db);
       const androidTrustScope = android.connect(socket.data as Client,hello.replyHost,identity);
-      socket.send(JSON.stringify({type:'hello', androidTrustScope, androidTurnRevocation:true, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
+      socket.send(JSON.stringify({type:'hello', failureProfile, androidTrustScope, androidTurnRevocation:true, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -365,7 +375,11 @@ serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: cam
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
-setInterval(() => sessions.schedules.tick(), 30_000);
+reconcileAssignments(sessions);
+setInterval(() => {
+  sessions.schedules.tick();
+  reconcileAssignments(sessions);
+}, 30_000);
 
 console.log(`Secretary: ${server.url}`);
 
@@ -530,7 +544,8 @@ function handleRequest(request: Request, server: any) {
     if (url.pathname === '/ws') {
       const identity = auth.identity(request);
       if (!identity) return new Response('Unauthorized',{status:401});
-      return server.upgrade(request,{data:{device,identity}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+      const failureProfile = new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
+      return server.upgrade(request,{data:{device,identity,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });

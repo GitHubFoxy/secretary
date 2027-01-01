@@ -8,12 +8,12 @@ import { jsonRpc } from './json-rpc';
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams';
 import type { TurnStartParams } from './protocol/v2/TurnStartParams';
 
-export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model' | 'ephemeralFrames'>): Promise<ThreadStartParams> {
+export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model' | 'ephemeralFrames' | 'assignmentCheck'>): Promise<ThreadStartParams> {
   const agentsFile = Bun.file(`${options.folder}/AGENTS.md`);
   const preferences = options.secretary && !options.ephemeralFrames && await agentsFile.exists() ? await agentsFile.text() : undefined;
   const developerInstructions = [options.systemPrompt, preferences].filter(Boolean).join('\n\n') || undefined;
   const start: ThreadStartParams = { model: options.model, cwd: options.folder, approvalPolicy: 'never', sandbox: 'danger-full-access', developerInstructions };
-  if (options.ephemeralFrames) {
+  if (options.ephemeralFrames || options.assignmentCheck) {
     start.ephemeral = true;
     start.sandbox = 'read-only';
   }
@@ -22,6 +22,10 @@ export async function codexThreadStart(options: Pick<import('./harness').TurnOpt
 
 export async function codexLaunch(options: import('./harness').TurnOptions) {
   const args = ['codex', 'app-server'];
+  if (options.assignmentCheck) {
+    if (options.resumeId || options.mcpRoot || options.mcpUrl) throw Error('Сверке нужен отдельный контекст без MCP');
+    args.push('-c','mcp_servers={}','-c','features.multi_agent=false','-c','features.memories=false','-c','history.persistence="none"');
+  }
   if (options.ephemeralFrames) {
     if (options.resumeId) throw Error('Для снимков нужен временный контекст');
     // The single phone-gated tool is the only one exposed by this one-turn token.
@@ -135,9 +139,9 @@ export const codexTurn: Turn = async (options, text, images) => {
     const thread = options.resumeId
       ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
-    if (options.ephemeralFrames && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
+    if ((options.ephemeralFrames || options.assignmentCheck) && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
         thread.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false))
-      throw Error('Codex не подтвердил временный контекст для снимков');
+      throw Error(options.assignmentCheck ? 'Codex не подтвердил режим проверки' : 'Codex не подтвердил временный контекст для снимков');
     if (thread.model && options.model && thread.model !== options.model) throw Error('Codex подтвердил другую модель');
     if (options.subscriptionAccount && thread.modelProvider !== 'openai')
       throw Error('Провайдер Codex не подтверждён');

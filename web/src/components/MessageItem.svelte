@@ -115,7 +115,7 @@
         {/if}
         <div role="status" class="flex items-center gap-1 text-xs tabular-nums text-neutral-400">
           <Icon name="microphone" class="size-3.5" />{duration(m.seconds)}
-          {#if !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
+          {#if !m.cleanLocal && !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
         </div>
       </div>
       {#if !connected && !m.error && !m.dispatching && !m.acknowledged}
@@ -192,7 +192,7 @@
       {#if m.deliveryLabel}
         <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
       {/if}
-      {#if m.kind === 'preparing'}
+      {#if m.kind === 'preparing' && (!m.cleanLocal || m.error)}
         <span role="status" class="max-w-[90%] break-all text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{#if connected && !m.error && !m.dispatching && !m.acknowledged && m.uploadedCount != null}
             <progress class="mr-2 w-20 accent-violet-400" max={m.images.length} value={m.uploadedCount || undefined}></progress>
             Загружено {m.uploadedCount} из {m.images.length}
@@ -223,13 +223,13 @@
   {:else if m.kind === 'visual'}
     <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
-    <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
+    <div class="max-w-[85%] min-w-0 px-1"><p class="stream-answer whitespace-pre-wrap break-words text-[15px] leading-relaxed">{m.text}</p></div>
   {:else if m.kind === 'error'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}
     <div class="flex justify-start">
       <div class="max-w-[85%] min-w-0 px-1">
-        <div bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
+        <div class="answer" bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
           {#if m.preview?.id}
             <AppCard preview={m.preview} />
           {:else if m.preview}
@@ -279,3 +279,13 @@
     <iframe title={htmlFile.name} sandbox="allow-scripts" src={fileUrl(htmlFile) + '?preview'} class="min-h-0 w-full flex-1 bg-white"></iframe>
   </div>
 {/if}
+
+<style>
+  .stream-answer, .answer > :global(.md) {
+    width: fit-content;
+    max-width: 100%;
+    padding: 10px 15px;
+    border-radius: 17px 17px 17px 4px;
+    background-color: #1b1b1b;
+  }
+</style>

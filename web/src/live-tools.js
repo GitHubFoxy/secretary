@@ -89,6 +89,12 @@ export function reviewProposal(p) {
   const {action, tasks = [], threads = [], tool, preview} = p;
   if (typeof action !== 'string' || !Array.isArray(tasks) || !Array.isArray(threads)) return;
   if (p.thread !== undefined && action !== 'secretary') return;
+  if ((action === 'handoff' || action === 'speak') && typeof p.text === 'string' && p.text.trim()) {
+    const speak = action === 'speak';
+    return {title:speak ? 'Передать ответ для озвучки?' : 'Передать запрос Secretary?',
+      rows:[[speak ? p.destination : 'Запрос',p.text]],confirm:speak ? 'Озвучить' : 'Передать',
+      decision:{action,task:0,text:''}};
+  }
   if (action === 'tool') {
     if (!tool || preview != null || !Array.isArray(p.tools) || !tool.args || Array.isArray(tool.args) || typeof tool.args !== 'object') return;
     const schema = availableTools(p.tools).find(t => t.name === tool.name);
