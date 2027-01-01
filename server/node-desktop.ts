@@ -144,7 +144,16 @@ async function connect(initial:State,current:()=>State|null,pause:()=>void,signa
   return done.promise;
 }
 
-async function run(db:Database,auto:boolean){
+type Binding=Pick<State,'id'|'epoch'>;
+export function startupTrust(db:Database,observed:Binding|null,auto:boolean){
+  if(!observed)return null;
+  // stop advances epoch and a new pairing can reuse epoch zero under a different id.
+  const sql=auto?'SELECT * FROM trust WHERE id=? AND epoch=? AND paused=0':
+    'UPDATE trust SET paused=0 WHERE id=? AND epoch=? RETURNING *';
+  return db.query(sql).get(observed.id,observed.epoch) as State|null;
+}
+
+async function run(db:Database,observed:Binding|null,auto:boolean){
   const lock=new Database(join(root,'agent.lock'));
   const controller=new AbortController();
   const stop=()=>controller.abort();
@@ -152,8 +161,7 @@ async function run(db:Database,auto:boolean){
   process.on('SIGTERM',stop);
   try{
     lock.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS locked(id INTEGER); COMMIT');
-    if(!auto)db.run('UPDATE trust SET paused=0');
-    const initial=db.query('SELECT * FROM trust WHERE paused=0').get() as State|null;
+    const initial=startupTrust(db,observed,auto);
     if(!initial){if(auto)return;throw Error()}
     origin(initial.host);
     const current=()=>db.query('SELECT * FROM trust WHERE id=? AND paused=0 AND epoch=?').get(initial.id,initial.epoch) as State|null;
@@ -212,7 +220,7 @@ async function main(){
     else if(cmd==='deny')db.run('UPDATE trust SET allowed=0');
     else if(cmd==='forget')db.run('DELETE FROM trust');
     else if(cmd==='stop')db.run('UPDATE trust SET paused=1,epoch=epoch+1');
-    else if(cmd==='run'||cmd==='auto')await run(db,cmd==='auto');
+    else if(cmd==='run'||cmd==='auto')await run(db,state,cmd==='auto');
     else throw Error();
   }finally{db.close()}
 }

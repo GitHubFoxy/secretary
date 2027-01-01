@@ -1,5 +1,9 @@
 import {Database} from 'bun:sqlite';
 import {expect,test} from 'bun:test';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {startupTrust} from './node-desktop';
 import {Nodes} from './nodes';
 
 function fixture(){
@@ -88,3 +92,32 @@ test('stop supersedes an unfinished probe; late frames never survive reconnect o
   expect(next.socket.closed).toBe(true);
   expect(f.nodes.list()).toHaveLength(0);
 });
+
+for(const race of ['stop','rebind']){
+  test('manual run cannot undo concurrent '+race,()=>{
+    const dir=mkdtempSync(join(tmpdir(),'desktop-race-'));
+    const file=join(dir,'trust.sqlite');
+    const db=new Database(file,{create:true});
+    const other=new Database(file);
+    try{
+      db.exec("CREATE TABLE trust(id TEXT,epoch INTEGER,paused INTEGER); INSERT INTO trust VALUES('old',0,1)");
+      const read=()=>db.query('SELECT id,epoch FROM trust').get() as {id:string;epoch:number};
+      const observed=read();
+      // Another CLI commits between main's snapshot and acquisition of agent.lock.
+      other.exec(race==='stop'?'UPDATE trust SET paused=1,epoch=epoch+1':
+        "DELETE FROM trust; INSERT INTO trust VALUES('new',0,1)");
+      expect(startupTrust(db,observed,false)).toBeNull();
+      expect(other.query('SELECT paused FROM trust').get()).toEqual({paused:1});
+      const fresh=read();
+      expect(startupTrust(db,fresh,true)).toBeNull();
+      expect(startupTrust(db,fresh,false)?.id).toBe(fresh.id);
+      expect(startupTrust(db,observed,false)).toBeNull();
+      expect(startupTrust(db,fresh,true)?.id).toBe(fresh.id);
+      expect(other.query('SELECT paused FROM trust').get()).toEqual({paused:0});
+    }finally{
+      other.close();
+      db.close();
+      rmSync(dir,{recursive:true,force:true});
+    }
+  });
+}
