@@ -5061,6 +5061,13 @@ test('Сверка поручения возвращает ответствен�
   restored.calls[0].start();
   restored.calls[0].answer('NO_REPLY');
   await tick();
+  reconcileAssignments(restored.sessions,Date.now()+350000);
+  await tick();
+  expect(restored.calls).toHaveLength(2);
+  expect(restored.calls[1].options.secretary).toBe(true);
+  restored.calls[1].start();
+  restored.calls[1].answer('NO_REPLY');
+  await tick();
 });
 
 test('Сверка поручения передаёт следующий шаг исполнителю без второго цикла контроля',async()=>{
@@ -5081,4 +5088,39 @@ test('Сверка поручения передаёт следующий шаг
   calls[2].answer('NO_REPLY');
   calls[3].answer('NO_REPLY');
   await tick();
+});
+
+for (const cancel of [true,false]) test('Сверка поручения при передаче другому Specialist, отмена '+cancel,async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const next=await create({harness:'codex'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  calls[1].answer('Версия требует проверки');
+  await tick();
+  calls[2].start();
+  sessions.sendToSpecialist(next.id,'Проверь на стенде',{delegated:true,parent:sessions.get(1).requestSource});
+  await tick();
+  if (cancel) {
+    assignmentDecision(db,'Отменить поручение №'+step);
+    expect(()=>calls[3].start()).toThrow('Продолжение приостановлено');
+    calls[3].end(false);
+  } else {
+    calls[3].start();
+    expect(db.query('SELECT task,owner,step,attempts FROM assignment_watch').values()).toEqual([[step,next.id,next.acceptedItem!.id,1]]);
+    calls[3].answer('NO_REPLY');
+  }
+  calls[2].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+800000);
+  await tick();
+  expect(calls.length).toBe(cancel?4:5);
+  if (!cancel) {
+    expect(calls[4].text).toContain('№'+step);
+    calls[4].start();
+    calls[4].answer('NO_REPLY');
+    await tick();
+  }
 });

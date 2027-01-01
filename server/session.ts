@@ -146,7 +146,7 @@ export class Session {
     }
     const check=turn.items[0];
     if (check?.system && check.assignmentTask) {
-      if (!canDispatch(this.db,this.id,check.assignmentTask)) return this.reports.discard(turn.reportId);
+      if (!canDispatch(this.db,this.id,check.assignmentTask,check.id)) return this.reports.discard(turn.reportId);
       answer=`Сверка поручения №${check.assignmentTask}. Продолжи работу с проверенной точки. Сначала сверь действующие поручения и решения владельца. Назначь только отсутствующий безопасный шаг. Не повторяй прежние команды, отправки, оплату или выпуск. Данные сверки:\n${answer}`;
     }
     turn.reportId = this.reports.replace(turn.reportId, this, recipient, answer);
@@ -1062,7 +1062,7 @@ export class Session {
         if (this.info.status !== 'interrupted') this.setStatus('interrupted');
         return;
       }
-      const held=items.filter(item=>item.assignmentTask && !canDispatch(this.db,this.id,item.assignmentTask));
+      const held=items.filter(item=>item.assignmentTask && !canDispatch(this.db,this.id,item.assignmentTask,item.id));
       if (held.length) {
         this.queue.drop(held,'cancelled');
         return this.next();
@@ -1216,7 +1216,7 @@ export class Session {
       }
       if (!frames && !review && !compact && !pilot && !memory && turn.directOwner && item && this.ownerProcedures)
         turn.applied = this.facts.evolution.instruction(item.text);
-      const assignmentCheck=!!(item?.system && item.assignmentTask);
+      const assignmentCheck=this.id!==SECRETARY_ID && !!(item?.system && item.assignmentTask);
       const evidence=assignmentCheck ? checkEvidence(this.db,this.id,item!.assignmentTask!,this.facts.afterEvent(this.id)) : undefined;
       if (assignmentCheck && (target.harness!=='codex' || target.node_id!==null || substitute))
         throw Error('Недоступен изолированный режим проверки');
@@ -1309,7 +1309,7 @@ export class Session {
               (substitute && this.switchOffer?.state !== 'switching')))
             throw Error('Разовый маршрут не подтверждён');
           clearTimeout(turn.dispatchDeadline);
-          if (items.some(item=>item.assignmentTask && !canDispatch(this.db,this.id,item.assignmentTask)))
+          if (items.some(item=>item.assignmentTask && !canDispatch(this.db,this.id,item.assignmentTask,item.id)))
             throw Error('Продолжение приостановлено');
           this.queue.inFlight(items);
           turn.delivery = 'dispatched';
