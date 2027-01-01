@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -101,6 +101,28 @@ test('читатель с открытой транзакцией не блок�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+
+test('при запуске поиск восстанавливает пропуски без выгрузки всей истории или индекса', () => {
+  const db = openDatabase(':memory:');
+  try {
+    for (let i = 0; i < 10; i++) writeEvent(db, 1, { type: 'result', result: 'факт ' + i });
+    db.run('DELETE FROM message_search WHERE rowid IN (1, 5, 10)');
+    // Bun installs all() on each statement, not on Statement.prototype.
+    const guards = (['query', 'prepare'] as const).map(method => {
+      const prepare = db[method].bind(db);
+      return spyOn(db, method).mockImplementation(sql => {
+        const statement = prepare(sql);
+        if (/\b(events|message_search)\b/i.test(sql) && !/\bLIMIT\b/i.test(sql)) {
+          statement.all = () => { throw Error('Неограниченная выборка: ' + sql); };
+        }
+        return statement;
+      });
+    });
+    try { prepareSearch(db); }
+    finally { for (const guard of guards) guard.mockRestore(); }
+    expect(recall(db, 1, 'факт')).toHaveLength(10);
+  } finally { db.close(); }
+});
 
 test('поисковый индекс перестраивается при смене версии проекции и сохраняет новые записи', () => {
   const dir = mkdtempSync(join(tmpdir(), 'secretary-search-version-'));
