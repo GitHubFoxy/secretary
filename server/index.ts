@@ -148,6 +148,10 @@ function requireReplyHost(cmd:any) {
 const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
+  pairDesktopNode: cmd => nodes.issue(cmd.name,'desktop'),
+  desktopProbe: cmd => nodes.desktopRequest(cmd.nodeId,cmd.session),
+  desktopStop: cmd => nodes.desktopRequest(cmd.nodeId,cmd.session,true),
+  desktopAudit: cmd => nodes.desktopAudit(cmd.nodeId),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
   replies: (cmd,send) => catchUp(db, cmd.after,connections.get(send)!),
@@ -336,7 +340,7 @@ const server = Bun.serve({
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', desktopNode:1, failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
