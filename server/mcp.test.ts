@@ -3444,7 +3444,7 @@ for (const stage of ['guard','oom','adapter']) {
     const { WorkerPressure } = await import('./resources');
     if (stage !== 'guard') calls[0].start();
     if (stage === 'adapter') {
-      calls[0].options.onEvent({type:'result',is_error:true,error:{code:'ENOMEM'},result:'private path'});
+      calls[0].options.onEvent({type:'result',is_error:true,error:{code:'ENOMEM',message:''},result:'private path'});
       calls[0].end(false);
     } else calls[0].fail(new WorkerPressure(stage === 'guard' ? 'MEMORY_RESERVE':'OOM'));
     await flush();

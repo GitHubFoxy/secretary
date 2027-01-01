@@ -1530,7 +1530,7 @@ export class Session {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.returnPrimary && !turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (selection) this.switches?.defer(selection.route,error);
-        const resource = localAgent && !compact && (resourceFailure(error) ?? resourceFailure(adapterFailure));
+        const resource = localAgent && (resourceFailure(error) ?? resourceFailure(adapterFailure));
         const started = turn.delivery !== 'waiting' || resource === 'OOM';
         launchError = resource || adapterFailure ? {blocked:true} : error;
         if (!compact) failure = error instanceof Error ? error.message : String(error);
@@ -1539,7 +1539,7 @@ export class Session {
           ...(turn.pilot && {summaryPilot:true}),
           message: resource ? 'WORKER_RESOURCE_'+(started ? 'RUN_' : 'START_')+resource : privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
         if (!compact && !resource) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
-        if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
+        if ((resource || failure) && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
           turn.errorReport = resource
             ? workerReport(resource,started,specialist ? 'Specialist' : 'Worker')
             : `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;

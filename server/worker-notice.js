@@ -1,6 +1,6 @@
 const reasons = new Map([
   ['ISOLATION','не удалось настроить ограничения cgroup'],
-  ['OOM','ядро завершило процесс в группе Worker из-за нехватки памяти'],
+  ['OOM','ядро завершило процесс в группе {role} из-за нехватки памяти'],
   ['TASK_RESERVE','для запуска осталось менее 16 мест для потоков'],
   ['MEMORY_RESERVE','для запуска доступно менее 128 МиБ памяти'],
   ['ENOMEM','не удалось выделить память'], ['ENOSPC','нет места для записи'],
@@ -11,7 +11,7 @@ const reasons = new Map([
 export function isResourceCode(code) { return reasons.has(code); }
 
 function workerFailureText(code, started, role) {
-  const reason = reasons.get(code);
+  const reason = reasons.get(code)?.replace('{role}',role);
   if (reason) return (started ? 'Работа '+role+' прервана: ' : role+' не запущен: ')+reason+(code.startsWith('E') ? ' ('+code+')' : '')+'. Автоматического повтора не будет.';
 }
 
