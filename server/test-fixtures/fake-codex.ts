@@ -3,19 +3,6 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-if (process.platform === 'win32' && process.argv.includes('--hold-pipes')) {
-  writeFileSync('child-heartbeat', '.');
-  const end = Date.now() + 12000;
-  setInterval(() => {
-    if (existsSync('release-child') || Date.now() > end) {
-      writeFileSync('child-done', 'done');
-      process.exit(0);
-    }
-    appendFileSync('child-heartbeat', '.');
-  }, 50);
-  await new Promise(() => {});
-}
-
 const send = (message: object) => process.stdout.write(JSON.stringify(message) + '\n');
 const thread = { id: 'codex-thread' };
 let busy = '';
@@ -123,22 +110,6 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'turn/start') {
     const text: string = params.input[0].text;
     appendFileSync('calls.log', JSON.stringify({ text, thread: params.threadId, prompt, model, summary:params.summary }) + '\n');
-    if (process.platform === 'win32' && text === 'INHERIT-PIPES') {
-      const child = Bun.spawn([process.execPath, '--hold-pipes'], {stdio:['ignore','inherit','inherit']});
-      const deadline = Date.now() + 4000;
-      const ready = setInterval(() => {
-        if (!existsSync('child-heartbeat')) {
-          if (child.exitCode !== null || Date.now() > deadline) throw Error('Pipe holder never started');
-          return;
-        }
-        clearInterval(ready);
-        const turn = {id:'turn-1',status:'completed'};
-        send({id,result:{turn}});
-        send({method:'item/completed',params:{item:{type:'agentMessage',text:'ANSWER ' + text}}});
-        send({method:'turn/completed',params:{turn}});
-      }, 20);
-      return;
-    }
     if (text.includes('HANG')) return;
     const turn = { id: 'turn-1' };
     if (text.startsWith('EARLY-')) {

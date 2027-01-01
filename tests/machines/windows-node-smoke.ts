@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { jsonRpc } from '../../server/json-rpc';
 import { Nodes } from '../../server/nodes';
 import { spawnHarness } from '../../server/harness';
 import { validFolder } from '../../web/src/thread-form.js';
@@ -47,6 +48,7 @@ if (mode === '--probe') {
 
   try {
     await checkStop(home);
+    await inheritedPipes(home);
   } catch (error) {
     console.error('Ошибка проверки остановки CLI',error);
     process.exitCode = 1;
@@ -164,22 +166,6 @@ async function roundtrip(home: string) {
       console.log({ completedTurnClosedStdin: true });
       console.log({ delivered: true, duplicateAgentRejected: true });
 
-      const heartbeat = Bun.file(join(folder,'child-heartbeat'));
-      try {
-        const started = Date.now();
-        await deliver('INHERIT-PIPES');
-        assert(Date.now() - started < 6000, 'finish waited for inherited pipe EOF');
-        assert.equal(readFileSync(join(folder,'eof.log'),'utf8'), 'closed\nclosed\n');
-        const before = await heartbeat.exists() ? (await heartbeat.text()).length : 0;
-        for (let i=0; i<40 && (!await heartbeat.exists() || (await heartbeat.text()).length <= before); i++)
-          await Bun.sleep(50);
-        assert((await heartbeat.text()).length > before, 'descendant stopped at turn finish');
-        console.log({ finishBeforePipeEOF:true, descendantAliveAfterFinish:true });
-      } finally {
-        await Bun.write(join(folder,'release-child'),'done');
-        for (let i=0; i<40 && !existsSync(join(folder,'child-done')); i++) await Bun.sleep(50);
-      }
-      assert(existsSync(join(folder,'child-done')), 'fixture cleanup');
       const previous = hello;
       await deliver('LONG', true);
       const replay = start;
@@ -201,7 +187,7 @@ async function roundtrip(home: string) {
       await deliver('restarted');
       const calls = await Bun.file(join(folder, 'calls.log')).text();
       assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line).text),
-        ['first', 'INHERIT-PIPES', 'LONG', 'reconnected', 'restarted']);
+        ['first', 'LONG', 'reconnected', 'restarted']);
       console.log({ cwd: true, reconnected: true, restarted: true, duplicateIgnored: true });
 
       nodes.revoke(id);
@@ -257,4 +243,58 @@ async function checkStop(home: string) {
     console.log({ exited, continued });
     if (!exited || continued) process.exitCode = 1;
   } finally { await run.close(); }
+}
+
+// A compiled Bun fixture terminates its own children at exit. Use a separate
+// Node.js CLI so the writer can actually outlive the parent on Windows.
+async function inheritedPipes(home:string) {
+  const node = Bun.which('node');
+  assert(node);
+  await Bun.write(join(home,'pipe-app.cjs'), `
+    const fs = require('node:fs');
+    setInterval(() => {
+      if (fs.existsSync('release-child')) {
+        fs.writeFileSync('child-done','');
+        process.exit(0);
+      }
+      fs.appendFileSync('heartbeat','.');
+    },50);
+    setTimeout(()=>process.exit(1),12000);
+  `);
+  await Bun.write(join(home,'pipe-cli.cjs'), `
+    const fs = require('node:fs');
+    require('node:child_process').spawn(process.execPath,['pipe-app.cjs'],{stdio:['ignore','inherit','inherit']});
+    process.stdin.resume();
+    process.stdin.on('end',()=>process.exit(0));
+    const ready = setInterval(()=>{
+      if (!fs.existsSync('heartbeat')) return;
+      clearInterval(ready);
+      console.log(JSON.stringify({method:'turn/completed'}));
+    },20);
+  `);
+  const run = spawnHarness([node,'pipe-cli.cjs'],home,{
+    stop:new AbortController().signal,interrupt:new AbortController().signal,
+  });
+  const ready = Promise.withResolvers<string>();
+  const {done} = jsonRpc(run.child.stdout, message=>run.write(message),{
+    outputClosed:run.outputClosed, onMessage:message=>ready.resolve(message.method),
+  });
+  const limit = Promise.withResolvers<void>();
+  const timer = setTimeout(()=>limit.reject(Error('Windows CLI pipe deadline')),6000);
+  try {
+    assert.equal(await Promise.race([ready.promise,limit.promise]),'turn/completed');
+    await Promise.race([run.close(true).then(()=>done),limit.promise]);
+    assert.equal(run.child.exitCode,0);
+    const beats = ()=>readFileSync(join(home,'heartbeat')).length;
+    const before = beats();
+    for (let i=0; i<40 && beats()===before; i++) await Bun.sleep(50);
+    assert(beats()>before,'descendant stopped at turn finish');
+    console.log({cliExited:true, rpcClosed:true, descendantAliveAfterFinish:true});
+  } finally {
+    clearTimeout(timer);
+    await Bun.write(join(home,'release-child'),'');
+    await run.close();
+    for (let i=0; i<40 && !existsSync(join(home,'child-done')); i++) await Bun.sleep(50);
+  }
+  assert(existsSync(join(home,'child-done')),'fixture cleanup');
 }
