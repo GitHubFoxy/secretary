@@ -42,7 +42,9 @@ test('обновляет старую базу без потери данных 
       expect(db.query('SELECT * FROM message_receipts').all()).toEqual([{ id: 'old', session_id: 1, digest: 'digest', pending_id: null }]);
       if (i === 0) {
         expect(db.query('SELECT parent_id,harness_session_id FROM sessions WHERE id=42').get()).toEqual({parent_id:1,harness_session_id:'resume'});
+        db.run("INSERT INTO chat_threads VALUES(42,1,'private'),(42,0,'delegated')");
         db.run('DELETE FROM sessions WHERE id=42');
+        expect(db.query('SELECT * FROM chat_threads WHERE session_id=42').all()).toEqual([]);
       } else {
         const result = db.run("INSERT INTO sessions (harness,model,folder,status) VALUES ('claude','opus','/tmp','idle')");
         expect(Number(result.lastInsertRowid)).toBeGreaterThan(42);

@@ -18,7 +18,7 @@
   let content = $state();
   let pinned = $state(true);
   let loading = false;
-  let replyAnchor;
+  let replyAnchor, outgoing, readingTop;
   let flight = $state(false);
   let landing = $state(false);
   let frame;
@@ -28,6 +28,8 @@
   }
   onDestroy(cancelFlight);
   function releaseAnchor() {
+    readingTop = undefined;
+    outgoing = null;
     replyAnchor = null;
     cancelFlight();
   }
@@ -165,21 +167,35 @@
   }
 
   function syncBottom() {
-    pinned = distance() <= 1;
+    // Closing the keyboard may clamp scrollTop to a shorter scroll range.
+    // Keep the intended position until it fits again or the reader moves.
+    if (readingTop != null && scroller.scrollHeight - scroller.clientHeight <= readingTop + 32) return;
+    pinned = distance() <= 32;
+    readingTop = pinned || outgoing || replyAnchor || flight ? undefined : scroller.scrollTop;
   }
 
+  let availableHeight;
   function layout() {
     if (!scroller || !content) return;
     content.style.paddingBottom = (bottomInset + 24) + 'px';
     if (loading || flight) return;
+    // WebView может уменьшить окно или перекрыть его клавиатурой.
+    // Если читали конец ленты, при сжатии важнее сохранить его, чем верх вопроса.
+    const height = scroller.clientHeight - bottomInset;
+    if (outgoing && pinned && height < availableHeight) releaseAnchor();
+    if (readingTop != null && height < availableHeight) scroller.scrollTop = readingTop;
+    availableHeight = height;
+    if (outgoing && !replyAnchor?.isConnected) replyAnchor = content.querySelector(`[data-message="${CSS.escape(outgoing)}"]`);
     if (replyAnchor?.isConnected) alignReply();
-    else if (!scrollRequest && pinned) scroller.scrollTop = scroller.scrollHeight;
+    else if (pinned) scroller.scrollTop = scroller.scrollHeight;
     syncBottom();
   }
 
   $effect(() => {
-    // Отправка отменяет прежний переход, даже если вопрос ещё не появился в ленте.
-    if (scrollRequest) releaseAnchor();
+    const requested = scrollRequest;
+    if (requested && !untrack(() => pinned) && !outgoing) return;
+    releaseAnchor();
+    outgoing = requested;
   });
   $effect(() => {
     void messages;
@@ -199,7 +215,7 @@
     if (!connected || !historyHasMore || historyLoading || historyLoadingOlder || loading) return;
     const list = scroller;
     const items = list.querySelectorAll('[data-message]');
-    const atBottom = pinned && !scrollRequest;
+    const atBottom = pinned && !outgoing;
     loading = true;
     const anchor = [...items].find(item => item.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
     const offset = anchor?.offsetTop;
@@ -208,7 +224,7 @@
       await onloadOlder();
       await tick();
       if (scroller !== list || !list.isConnected) return;
-      if (atBottom && pinned && !scrollRequest) list.scrollTop = list.scrollHeight;
+      if (atBottom && pinned && !outgoing) list.scrollTop = list.scrollHeight;
       else if (anchor?.isConnected) list.scrollTop += anchor.offsetTop - offset;
       else list.scrollTop += list.scrollHeight - height;
     } finally {
@@ -234,11 +250,12 @@
 
 <svelte:document onvisibilitychange={refreshFocus} />
 
-<svelte:window onfocus={refreshFocus} onblur={() => foreground = false} onpageshow={refreshFocus} onpagehide={() => foreground = false} onpointerdown={releaseAnchor} onkeydown={e => {
+<svelte:window onfocus={refreshFocus} onblur={() => foreground = false} onpageshow={refreshFocus} onpagehide={() => foreground = false} onkeydown={e => {
+  if (e.target.closest?.("input, textarea, [contenteditable]")) return;
   if (['PageUp','PageDown','ArrowUp','ArrowDown','Home','End',' '].includes(e.key)) releaseAnchor();
 }} />
 
-<div bind:this={scroller} onwheel={releaseAnchor} ontouchmove={releaseAnchor} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
+<div role="log" bind:this={scroller} onpointerdown={releaseAnchor} onwheel={releaseAnchor} ontouchmove={releaseAnchor} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
   <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6">
     {#if historyLoading && !messages.length}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>

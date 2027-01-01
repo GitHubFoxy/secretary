@@ -271,3 +271,25 @@ test('история отличает скрытое продолжение от
   expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
   db.close();
 });
+
+test('устаревшая неопределённость сверяется за пределами страницы и только в своём чате', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE events(session_id INTEGER,json TEXT,time TEXT)');
+  db.run('CREATE TABLE message_receipts(session_id INTEGER,id TEXT,pending_id INTEGER,digest TEXT)');
+  const add=(id:number,event:object)=>db.run('INSERT INTO events VALUES(?,?,?)',[id,JSON.stringify(event),'']);
+  const clientMessageId=crypto.randomUUID();
+  const uncertain={type:'delivery_uncertain',clientMessageId,text:'пример',queueId:1};
+  const accepted={type:'user',clientMessageId,message:{content:'пример'},queueId:1};
+  add(1,uncertain);
+  add(2,accepted);
+  db.run("INSERT INTO message_receipts VALUES(1,?,1,'test')",[clientMessageId]);
+  expect(chatPage(db,1).messages[0]).toMatchObject({kind:'uncertain',hostReceived:true});
+  for(let i=0;i<24;i++) add(1,{type:'owner_reply',text:'ответ'});
+  add(1,accepted);
+  expect(chatPage(db,1,2).messages).toHaveLength(0);
+  expect(chatPage(db,1,undefined,undefined,false,[1,2]).deliveryUpdates).toEqual([{clientMessageId,cursor:1,superseded:true}]);
+  add(1,{type:'delivery_uncertain',text:'пример'});
+  expect(chatPage(db,1).messages.at(-1)).toMatchObject({kind:'uncertain'});
+  expect(db.query('SELECT count(*) n FROM events').get()).toEqual({n:28});
+  db.close();
+});

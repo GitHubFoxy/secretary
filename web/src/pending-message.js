@@ -6,6 +6,8 @@ function inlineDelivery(item, status, remote) {
   if (item.delivering && (!item.mode || item.ownerInput)) return 'Передаётся…';
   // Remote queues retain their cancellation control.
   if (remote) return;
+  if ((!item.mode || item.mode === 'steer') && (item.images?.length || item.files?.length))
+    return item.delivering ? 'Передаётся…' : 'В очереди';
   if (item.ownerInput && item.mode === 'steer') return 'В очереди · ожидает передачи';
   if (!item.mode && status === 'idle') return 'Ожидает отправки';
 }
@@ -31,10 +33,13 @@ export function splitQueue(items, status, failedIds = new Set(), remote = false)
         images:[...(item.images ?? []), ...(item.files ?? [])]});
       continue;
     }
+    const files = item.files ?? [];
+    const previews = (item.images ?? []).filter(image =>
+      image.originalId == null || !files.some(file => file.id === image.originalId));
     waiting.push({
       ...(item.clientMessageId && !item.report && !item.uncertain ? {acknowledged:true, receivedAt:item.receivedAt} : {}),
       retry, ...retryActions(item), delivering:item.delivering,
-      key, id:item.id, text:item.report ? "Отчёт #" + item.report.id : item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
+      key, id:item.id, text:item.report ? "Отчёт #" + item.report.id : item.text, images:[...previews, ...files],
       sendNow, caption, mode:item.mode,
     });
   }
@@ -76,10 +81,13 @@ export function shouldShowActivity({ sessionStatus, live, pendingCount } = {}) {
 }
 
 export function deliveryCaption(item, online) {
-  if (item.error && item.uncertain && item.canRetry) return 'Нет подтверждения. Можно повторить без дубля.';
+  if (item.checking) return online ? 'Проверяю приём на Host…' : 'Проверю приём после подключения';
   if (item.error) return item.error;
   if (item.acknowledged) return 'Принято сервером';
   if (!online) return item.dispatching ? 'Проверю доставку после подключения' : 'В очереди на устройстве';
   if (item.dispatching) return 'Жду подтверждения…';
+  if (!item.remote && item.uploadedCount != null && item.uploadedCount < item.images.length)
+    return item.images.length === 1 ? 'Загрузка…' : `Загрузка · ${item.uploadedCount}/${item.images.length}`;
+  if (item.uploadedCount != null) return 'Ожидает отправки…';
   return item.images?.length ? 'Подготовка вложений…' : 'Ожидает отправки…';
 }

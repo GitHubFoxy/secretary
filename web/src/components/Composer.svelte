@@ -285,7 +285,13 @@
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
     const video = file.type.startsWith('video/'), interval = Number(videoInterval);
     const prepare = async () => {
-      try { return video ? await prepareVideo(file, interval, hostFetch) : {frames:[await prepareImage(file)], file}; }
+      try {
+        if (video) return await prepareVideo(file, interval, hostFetch);
+        // Keep the original PNG independent of Android's temporary picker URI across retries.
+        const original = file.type === 'image/png'
+          ? new File([await file.arrayBuffer()], file.name, {type:file.type, lastModified:file.lastModified}) : file;
+        return {frames:[await prepareImage(original)], file:original};
+      }
       catch (error) { return {error:error.message}; }
     };
     return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});
@@ -380,6 +386,9 @@
   let canSubmit = $derived(!disabled && !finishing && (comment
     ? comment.id === sessionId && photos.length > 0 && !photos.some(image => image.error)
     : !failed && !!(value.trim() || images.length)));
+  function preserveFocus(event) {
+    if (document.activeElement === area) event.preventDefault();
+  }
   function submit() {
     if (!canSubmit || recording) return;
     showError();
@@ -458,7 +467,7 @@
     <div class="pointer-events-none absolute -top-[72px] right-0 flex h-16 w-10 flex-col items-center justify-center gap-0.5 rounded-full border border-neutral-700 bg-neutral-900 text-neutral-400" style:transform="translateY({recording.dy / 2}px)"><Icon name="lock" class="size-4" /><Icon name="chevron" class="size-4 rotate-180" /></div>
     <div class="pointer-events-none absolute -right-3 top-1/2 -mt-8 grid size-16 place-items-center rounded-full bg-red-600 text-white shadow-[0_0_0_8px_rgba(220,38,38,0.25)]" style:transform="translate({recording.dx}px, {recording.dy}px)"><Icon name={recording.mode === 'video' ? 'video' : 'microphone'} class="size-6" /></div>
     {:else}
-    <button type="button" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-400 hover:text-neutral-200 disabled:opacity-40" aria-label="Прикрепить" aria-expanded={attachOpen} title={canAttach ? 'Прикрепить' : 'Изображения на удалённой машине доступны только для Codex'} disabled={disabled || !canAttach} onclick={() => (attachOpen = !attachOpen)}><Icon name="paperclip" /></button>
+    <button type="button" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-400 hover:text-neutral-200 disabled:opacity-40" onpointerdown={preserveFocus} aria-label="Прикрепить" aria-expanded={attachOpen} title={canAttach ? 'Прикрепить' : 'Изображения на удалённой машине доступны только для Codex'} disabled={disabled || !canAttach} onclick={() => (attachOpen = !attachOpen)}><Icon name="paperclip" /></button>
     <label class="sr-only" for="message">Сообщение</label>
     <textarea
       id="message"
@@ -490,7 +499,7 @@
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-neutral-700 text-neutral-100 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
         disabled={!canSubmit}
         aria-label="Прервать и отправить"
-        onmousedown={event => { if (document.activeElement?.id === "message") event.preventDefault(); }}
+        onpointerdown={preserveFocus}
         title="Прервать текущий ход и отправить сразу"
         onclick={() => { if (confirm('Прервать текущий ход и отправить сообщение сразу?')) { showError(); track(onsubmit(true)); } }}
       >
@@ -506,7 +515,7 @@
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
       disabled={!canSubmit}
-      onmousedown={event => { if (document.activeElement?.id === 'message') event.preventDefault(); }}
+      onpointerdown={preserveFocus}
       aria-label={comment ? 'Отправить фото с комментарием' : 'Отправить'}
       title={comment ? 'Отправить фото с комментарием' : running && !images.length ? 'Уточнить текущую задачу, если возможно' : 'Отправить'}
     >

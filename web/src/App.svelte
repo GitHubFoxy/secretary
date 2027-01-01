@@ -450,7 +450,21 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  let restoredChecks = [];
+  let uploadScope, receiptLookup = false, idempotentChat = false;
+  async function lookupReceipt(id, clientMessageId) {
+    if (!receiptLookup) return;
+    const replyHost = historyHost, epoch = connectionEpoch;
+    const result = await connection.request({type:'messageReceipt', replyHost, uploadScope, id, clientMessageId}, 15000);
+    if (replyHost !== historyHost || epoch !== connectionEpoch || !connected) throw new Error('Подключение изменилось');
+    if (result.received && selected === id) historyLoader.sync();
+    return result.received;
+  }
+  const delivery = createDelivery({ready:false, lookup:lookupReceipt,
+    onRestored:items => { restoredChecks = items; },
+    confirmRequest:(id,key) => connection.confirmSend(id,key),
+    recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
+    uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout, late) => connection.request(value, timeout, late), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -816,6 +830,13 @@
         lockHost();
         return;
       }
+      if (uploadScope !== undefined && uploadScope !== msg.uploadScope) {
+        lockHost();
+        return;
+      }
+      receiptLookup = msg.receiptLookup === 1;
+      idempotentChat = msg.idempotentChat === 1;
+      uploadScope = msg.uploadScope;
       hostChanged = false;
       const restored = failureDismissals(msg.replyHost, msg.failureProfile);
       if (restored.key !== dismissals.key || historyHost !== msg.replyHost) dismissals = restored;
@@ -995,8 +1016,8 @@
       return;
     }
     const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
+    if (!immediate) sent.mode = 'steer';
     if (!video) {
-      if (!immediate && !attachments.length) sent.mode = 'steer';
       sent.draftId = drafts.take(selected);
       message = '';
       images = [];
@@ -1073,12 +1094,13 @@
       }
       voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     }
+    const cancelled = () => !voiceMessages.some(v => v.key === item.key);
     let transcript = item.transcript;
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
-      const delivered = await delivery.submit(item.id, item.key, async () => {
+      const delivered = await delivery.submit(item.id, item.key, async cancelledSignal => {
         if (phoneCommand(item.text)) throw Error('Откройте «Управление телефоном» в профиле');
-        const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
+        const signal = AbortSignal.any([AbortSignal.timeout(180000), cancelledSignal, item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
 
         if (!transcript) {
@@ -1100,7 +1122,7 @@
           try {
             return await delivery.prepareAttachments(sent, () => {
               update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
-            });
+            }, cancelled, signal);
           } catch (error) {
             update({images:sent.images});
             throw error;
@@ -1133,7 +1155,7 @@
         if (item.timing) voiceTimings.set(item.key, item.timing);
         update({dispatching:true});
         return true;
-      }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
+      }, {live:!!call, cancelled});
       if (!delivered) return;
       if (call || !optimisticMessages || (!retainCleanSend(item.id, selected, experimentalMode, connected) && (item.id !== selected || confirmed.has(item.key)))) discardVoice(item);
       else update({acknowledged:true});
@@ -1306,6 +1328,11 @@
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
   $: confirmed = clean ? accepted : new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
+  $: restoredHere = connected && !hostChanged ? restoredChecks.filter(item => item.session === selected) : [];
+  $: for (const item of restoredHere) {
+    if (confirmed.has(item.id)) delivery.dismissRestored(item.session,item.id);
+  }
+  $: unconfirmed = restoredHere.filter(item => item.stopped && !confirmed.has(item.id));
   $: for (const item of voiceMessages) {
     if (retainCleanSend(item.id, selected, experimentalMode, connected)) continue;
     if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
@@ -1313,7 +1340,7 @@
   $: for (const item of preparing) {
     if (retainCleanSend(item.sessionId, selected, experimentalMode, connected)) continue;
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
-    else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
+    else if (item.sessionId === selected && confirmed.has(item.id)) delivery.confirm(selected,item.id);
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
@@ -1399,6 +1426,7 @@
     const reconnect = () => {
       if (document.hidden) return cancelPowerLaunch();
       connection.connect();
+      delivery.wake();
       power?.check();
       updates.check();
     };
@@ -1412,6 +1440,7 @@
     };
     window.addEventListener('beforeunload', protectPending);
     window.addEventListener('online', reconnect);
+    window.addEventListener('focus', delivery.wake);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
     // Blur can fire while Svelte removes the send button. Measure after the DOM update.
@@ -1424,6 +1453,7 @@
     document.addEventListener('focusout', update);
     update();
     return () => {
+      window.removeEventListener('focus', delivery.wake);
       showError();
       if (power) {
         power.invalidate();
@@ -1596,6 +1626,12 @@
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
+    {#if unconfirmed.length}
+      <div class="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-2 text-sm text-amber-200">
+        <p role="status" class="flex-1">После перезагрузки не удалось подтвердить приём {unconfirmed.length === 1 ? 'сообщения' : 'сообщений (' + unconfirmed.length + ')'}. Автоповтора не будет. Проверьте историю.</p>
+        <button class="btn-ghost max-w-32" onclick={() => unconfirmed.forEach(item => delivery.dismissRestored(item.session,item.id))}>Прекратить проверку</button>
+      </div>
+    {/if}
     {#if !clean && connected && historyHost && current?.secretary}
       {#key historyHost}
         <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>

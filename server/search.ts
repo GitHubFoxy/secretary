@@ -99,7 +99,7 @@ export function indexEvent(db: Database, id: number, sessionId: number, event: u
 }
 
 // Check the source event even for rows already present in the search index.
-export function recall(db: Database, sessionId: number, query: string, after = 0) {
+export function recall(db: Database, sessionId: number, query: string, after = 0, personal?: boolean | number) {
   const words = query.slice(0, 500).match(/[\p{L}\p{N}_]+/gu);
   if (!words) return [];
   const statement = db.query(`SELECT message_search.rowid AS rowid, message_search.session_id AS session_id,
@@ -112,7 +112,8 @@ export function recall(db: Database, sessionId: number, query: string, after = 0
   for (const candidate of statement.iterate(words.map(word => `"${word}"`).join(' AND '), sessionId, after) as IterableIterator<any>) {
     const event = eventById(db, candidate.rowid);
     if (!event || event.session_id !== sessionId) throw new Error('Поиск ссылается на чужое или отсутствующее событие');
-    const parsed = JSON.parse(event.json);
+    const parsed = parseEventRow(event);
+    if (personal !== undefined && parsed?.personalChat !== personal) continue;
     if (parsed && (parsed.summaryPilot === 1 || parsed.summaryPilot === true)) continue;
     result.push({ session_id: candidate.session_id, time: candidate.time, event_id: candidate.event_id, text: candidate.text });
     if (result.length >= 10) break;

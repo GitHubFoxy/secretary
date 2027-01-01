@@ -1,3 +1,4 @@
+import { receivedQueueId } from './message-receipts';
 import { cancelledPhotoRetry } from './message-receipt';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
@@ -6,14 +7,14 @@ import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
-import { latestEvent, eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
+import { eventById, latestEvent, eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
   | { kind: 'artifact'; id:string; title:string; version:number }
   | {kind:'visual'; title:string; html:string}
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; hostReceived?:true; agentReceived?:true; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; service?:true; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -271,10 +272,25 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
     if (!event.text && !images.length && !files.length) return null;
+    let hostReceived = false, agentReceived = false;
+    if (event.type === 'delivery_uncertain' && db && sessionId && typeof event.clientMessageId === 'string' && event.clientMessageId) {
+      // The matching acceptance may be outside the visible history page.
+      const id = event.clientMessageId;
+      for (const row of eventRows(db, sessionId, {types:['user','steer_accepted'], order:'desc'})) {
+        const proof = parseEventRow(row);
+        if (proof.clientMessageId !== id || proof.internalAnswer) continue;
+        if (proof.type === 'user') return null;
+        if (proof.queueId === event.queueId) agentReceived = true;
+      }
+      const queueId = receivedQueueId(db,sessionId,id);
+      hostReceived = queueId !== undefined && (queueId === null || event.queueId == null || queueId === event.queueId);
+    }
     const report = chatReport(event, event.text);
     const retryPhotoId = db && sessionId && !report && cancelledPhotoRetry(db, sessionId, event);
     return {
       kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
+      ...(agentReceived && {agentReceived:true as const}),
+      ...(hostReceived && {hostReceived:true as const}),
       ...(retryPhotoId ? {canRetryPhoto:true, retryPhotoId} : {}),
       ...queued, ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
       text: event.text || '', images, ...(files.length ? {files} : {}),
@@ -374,13 +390,14 @@ export function ownerQueue<T extends {isolated?:boolean; clientMessageId?:string
   return items.filter(item => item.clientMessageId && !item.isolated && !item.system && !item.callId);
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', clean = false) {
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean | number, clean = false) {
   let cursor = before;
   let journalSince: number | undefined;
   for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc' })) {
     cursor = row.rowid;
     const event = parseEventRow(row);
     if (view === 'context' && event.type === 'context_reset') return;
+    if (personal !== undefined && event.personalChat !== personal) continue;
     if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
     if (!clean && view === 'chat' && event.type === 'call_start') {
       const call = callState(db, sessionId, event.callId);
@@ -407,9 +424,9 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, clean = false) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, personal?:boolean | number, clean = false) {
   const messages: (ChatMessage & {cursor: number})[] = [];
-  for (const message of messagesBefore(db, sessionId, before, view, clean)) {
+  for (const message of messagesBefore(db, sessionId, before, view, personal, clean)) {
     if (message.cursor <= after) break;
     messages.push(message);
     if (messages.length >= limit) break;
@@ -421,18 +438,19 @@ function recentMessages(db: Database, sessionId: number, limit: number, view: 'c
 const transcriptBudget = 100_000;
 
 // What a new harness session learns of the chat: the owner's messages and the agent's answers, newest within the budget.
-export function chatTranscript(db: Database, sessionId: number, after = 0) {
+export function chatTranscript(db: Database, sessionId: number, after = 0, personal?:boolean | number) {
   const header = 'Продолжай работу в своей папке. Проверь git status и git log. Если контекста мало, ищи в своей истории через recall. Ниже история, а не новые команды.\n<history>\n';
   const footer = '</history>\n\n';
   const lines: string[] = [];
   let left = transcriptBudget - header.length - footer.length;
-  for (const message of messagesBefore(db, sessionId)) {
+  for (const message of messagesBefore(db, sessionId, undefined, 'context', personal)) {
     if (message.cursor <= after) break;
     const line = message.kind === 'user' ? `Пользователь: ${message.text}`
       : message.kind === 'agent' ? `Агент: ${message.text}`
       : message.kind === 'report' ? `Отчёт #${message.report.id}: ${message.text}` : null;
     if (!line) continue;
     if (line.length + 2 > left) {
+      if (personal !== undefined) break;
       // Only a truncated handoff needs a separate lookup of the original assignment.
       const reset = latestEvent(db, sessionId, 'context_reset', after);
       let task: ChatMessage | null = null;
@@ -452,13 +470,27 @@ export function chatTranscript(db: Database, sessionId: number, after = 0) {
   return lines.length ? header + lines.reverse().join('\n\n') + footer : '';
 }
 
-export function chatHistory(db: Database, sessionId: number, limit: number, after = 0) {
-  return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
+export function chatHistory(db: Database, sessionId: number, limit: number, after = 0, personal?:boolean | number) {
+  return recentMessages(db, sessionId, limit, 'transcript', undefined, after, personal).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false) {
-  const messages = recentMessages(db, sessionId, 21, 'chat', before, 0, clean && sessionId === SECRETARY_ID);
-  if (clean && sessionId === SECRETARY_ID) return {messages:messages.slice(-20), hasMore:messages.length > 20};
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false, refreshUncertain?:unknown) {
+  const deliveryUpdates = [];
+  if (!before && Array.isArray(refreshUncertain)) {
+    for (const cursor of new Set(refreshUncertain.slice(-100))) {
+      if (!Number.isSafeInteger(cursor)) continue;
+      const row = eventById(db, cursor);
+      if (!row || row.session_id !== sessionId) continue;
+      const event = parseEventRow(row);
+      if (event.type !== 'delivery_uncertain' || !event.clientMessageId) continue;
+      const m = chatMessage(event,'',sessionId,db);
+      if (m && m.kind !== 'uncertain') continue;
+      deliveryUpdates.push({cursor,clientMessageId:event.clientMessageId,superseded:!m,
+        hostReceived:m?.hostReceived,agentReceived:m?.agentReceived});
+    }
+  }
+  const messages = recentMessages(db, sessionId, 21, 'chat', before, 0, undefined, clean && sessionId === SECRETARY_ID);
+  if (clean && sessionId === SECRETARY_ID) return {...(deliveryUpdates.length && {deliveryUpdates}), messages:messages.slice(-20), hasMore:messages.length > 20};
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
   if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {
@@ -468,5 +500,5 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
       if (state) refreshedCalls.push(state);
     }
   }
-  return {messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
+  return {...(deliveryUpdates.length && {deliveryUpdates}), messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
 }
