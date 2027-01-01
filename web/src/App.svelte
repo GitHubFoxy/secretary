@@ -1412,7 +1412,7 @@
   $: current = sessions.find(s => s.id === selected);
   $: machineVisible = current && !current.secretary && !!current.folder;
   $: remote = current?.node_id != null;
-  $: canAttach = !remote || current.harness === 'codex';
+  $: canAttach = !remote || (current.harness === 'codex' && !node?.parentNodeId);
   $: node = nodes.find(n => n.id === current?.node_id);
   $: machine = remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : '';
   $: readOnly = remote && (!nodesReady || !node);
@@ -1605,6 +1605,8 @@
           <p class="mt-1 text-amber-300">Этот тред доступен только для чтения. Задания из очереди не будут запущены.</p>
         {:else if remote && connected && nodesReady && !node}
           <p class="mt-1 text-amber-300">Машина недоступна. Отправка отключена.</p>
+        {:else if remote && connected && nodesReady && node.parentNodeId && node.vmState === 'error'}
+          <p class="mt-1 text-amber-300">Повторите запуск фоновой машины в разделе «Машины».</p>
         {:else if remote && connected && nodesReady && !node.online}
           <p class="mt-1 text-amber-300">Задания запустятся автоматически, когда {node.name} подключится. До запуска их можно отменить.</p>
         {:else if remote && connected && nodesReady && !ready}

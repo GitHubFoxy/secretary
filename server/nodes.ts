@@ -6,13 +6,13 @@ import { harnessTiming, type Turn, type TurnOptions } from './harness';
 
 type Socket = { send(data:string):number; close(code?:number):void };
 type Active = {
-  options: TurnOptions; seq:number; accepted:boolean; harness:string;
+  vm?:boolean; options: TurnOptions; seq:number; accepted:boolean; harness:string;
   steering: ReturnType<typeof remoteSteering>;
   finish(ok:boolean, error?:string):void;
 };
 type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
-  last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
+  vmState?:string; vmError?:string; last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
@@ -72,6 +72,7 @@ export class Nodes {
     )`);
     if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='revoked_name'").get())
       db.exec('ALTER TABLE nodes ADD COLUMN revoked_name TEXT');
+    db.exec("CREATE TABLE IF NOT EXISTS background_vms(parent TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL)");
   }
 
   revoked() {
@@ -80,7 +81,36 @@ export class Nodes {
 
   list() {
     const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
-    return rows.map(row => ({...row, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
+    const vms = this.db.query('SELECT * FROM background_vms').all() as {parent:string,name:string}[];
+    return rows.flatMap(row => {
+      const link = this.links.get(row.id);
+      const vm = vms.find(v=>v.parent===row.id);
+      const vmState = link?.vmState;
+      const status = vmState ? {vmState, ...(link?.vmError ? {vmError:link.vmError} : {})} : {};
+      const parent = {...row, ...status, harnesses:JSON.parse(row.harnesses) as string[], online:!!link?.ready};
+      if (!vm) return [parent];
+      return [parent, {id:row.id+'/vm', name:vm.name, parentNodeId:row.id, home:'/workspace', platform:'linux',
+        harnesses:['codex'], online:!!link?.ready && (vmState==='running' || vmState==='stopped'), ...status}];
+    });
+  }
+
+  configureVM(id:string, enabled:boolean) {
+    const link=this.links.get(id);
+    const parent=this.list().find(n=>n.id===id);
+    if (!link?.ready || !link.vmState || !parent) throw Error('Подключите совместимую Node с Codex');
+    if (['starting','checking','stopping'].includes(link.vmState) || [...link.active.values()].some(t=>t.vm)) throw Error('Дождитесь завершения задач фоновой машины');
+    const name=parent.name+' VM';
+    if (enabled && (this.list().some(n=>n.id!==id+'/vm' && n.name.toLowerCase()===name.toLowerCase()) ||
+      [...this.codes.values()].some(c=>c.expiresAt>Date.now() && c.name.toLowerCase()===name.toLowerCase())))
+      throw Error('Имя фоновой машины занято');
+    if (enabled) {
+      if (!['available','error'].includes(link.vmState)) throw Error('Фоновая работа уже включена');
+      this.db.query('INSERT INTO background_vms VALUES(?,?) ON CONFLICT(parent) DO NOTHING').run(id,name);
+    } else if (link.vmState==='available') return;
+    link.vmState=enabled?'starting':'stopping';
+    link.vmError=undefined;
+    this.write(link,{type:'configureVM',enabled});
+    this.changed();
   }
 
   issue(name:string) {
@@ -110,6 +140,8 @@ export class Nodes {
 
   revoke(id:string) {
     if (typeof id !== 'string') throw new Error('Некорректный id Node');
+    const vm = this.db.query("DELETE FROM background_vms WHERE parent=? RETURNING parent").get(id);
+    if (vm) this.onRevoke?.(id+'/vm');
     const result = this.db.query("UPDATE nodes SET token_hash=NULL,revoked_name=name,name='revoked/'||id WHERE id=? AND token_hash IS NOT NULL").run(id);
     if (!result.changes) return;
     try {
@@ -142,6 +174,10 @@ export class Nodes {
   }
 
   async prepareFolder(id:string,folder:string,maxNew=4096) {
+    if (id.endsWith('/vm')) {
+      if (folder!=='/workspace' || !this.list().some(n=>n.id===id && n.online)) throw Error('Для VM нужна доступная машина и папка /workspace');
+      return;
+    }
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
     const pending=link.folders;
@@ -194,8 +230,27 @@ export class Nodes {
         if (msg.prepareFolder===true) link.folders=new Map();
         link.codexImages=msg.codexImages===true;
         link.ready=true;
-        this.write(link,{type:'ready'});
+        const vm=msg.backgroundVM===true && msg.harnesses.includes('codex');
+        const enabled=vm && !!this.db.query('SELECT 1 FROM background_vms WHERE parent=?').get(id);
+        if (vm) link.vmState=enabled?'checking':'available';
+        this.write(link,{type:'ready',...(vm?{backgroundVM:enabled}:{})});
         this.changed(id);
+        return;
+      }
+      if (msg.type==='vmStatus' && link.vmState) {
+        if (link.vmState==='available') return;
+        if (link.vmState==='stopping' && msg.state!=='error') {
+          if (msg.state==='disabled') {
+            this.db.query('DELETE FROM background_vms WHERE parent=?').run(id);
+            link.vmState='available';
+            this.changed();
+          }
+          return;
+        }
+        if (!['starting','running','stopped','error'].includes(msg.state)) return this.close(link);
+        link.vmState=msg.state;
+        link.vmError=typeof msg.error==='string'?msg.error.slice(0,400):undefined;
+        this.changed(msg.state==='running' || msg.state==='stopped' ? id+'/vm':undefined);
         return;
       }
       if (msg.type==='pong') { link.last=Date.now(); return; }
@@ -255,10 +310,11 @@ export class Nodes {
 
   turn(nodeId:string,sessionId:number,harness:string):Turn {
     return (o,text,images)=>new Promise<boolean>((resolve,reject)=>{
-      const link=this.links.get(nodeId);
+      const vm=nodeId.endsWith('/vm');
+      const link=this.links.get(vm?nodeId.slice(0,-3):nodeId);
       const node=this.list().find(n=>n.id===nodeId);
-      if (!link?.ready || !node?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
-      if ((images.length && (!link.codexImages || o.compact)) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
+      if (!link?.ready || !node?.harnesses.includes(harness) || (vm && (!node.online || o.folder!=='/workspace'))) throw new Error('Машина или агент недоступны');
+      if ((images.length && (vm || !link.codexImages || o.compact)) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
       const pictures=nodeImages(images,harness);
       const turnId=crypto.randomUUID();
@@ -274,7 +330,7 @@ export class Nodes {
       const stop=()=>cancel('stop');
       const interrupt=()=>cancel('interrupt');
       o.onDispatching();
-      link.active.set(turnId,{steering,seq:0,accepted:false,harness,options:o,finish(ok,error){
+      link.active.set(turnId,{vm,steering,seq:0,accepted:false,harness,options:o,finish(ok,error){
         clearTimeout(deadline);
         link.active.delete(turnId);
         steering.close();
@@ -285,7 +341,7 @@ export class Nodes {
       }});
       o.stop.addEventListener('abort',stop);
       o.interrupt.addEventListener('abort',interrupt);
-      this.write(link,{type:'start',...(pictures.length ? {images:pictures}:{}),preview:!!o.onPreview,steer:!!o.onSteer,turnId,sessionId,harness,text,
+      this.write(link,{type:'start',...(vm?{vm:true}:{}),...(pictures.length ? {images:pictures}:{}),preview:!!o.onPreview,steer:!!o.onSteer,turnId,sessionId,harness,text,
         options:{folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt},mcp:mcpRole==='specialist' && !!o.mcpUrl});
     });
   }

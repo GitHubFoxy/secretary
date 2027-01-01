@@ -71,3 +71,63 @@ for (const status of [200, 500]) {
     expect(create.disabled).toBe(false);
   });
 }
+
+const computer = {...node, harnesses: ['codex'], vmState: 'available'};
+const guest = { ...computer, id: 'guest', parentNodeId: node.id, name: 'Lab VM', platform: 'linux', home: '/workspace', vmState: 'stopped' };
+const button = (body, label) => [...body.querySelectorAll('button')].find(b => b.textContent === label);
+
+test('включение фоновой работы доступно только на подключённой машине с поддержкой VM', async () => {
+  const title = 'Разрешить фоновую работу';
+  for (const props of [{connected: false, nodes: [computer]}, {nodes: [{...computer, online: false}]}]) {
+    expect(button(page(props), title).disabled).toBe(true);
+  }
+  expect(button(page({nodes: [node]}), title)).toBeUndefined();
+  const calls = [];
+  const body = page({nodes: [computer], request: async command => {
+    calls.push(command);
+    throw Error('Нет свободного места');
+  }});
+  button(body, title).click();
+  button(body, title).click();
+  await new Promise(setImmediate);
+  expect(calls).toEqual([{type:'enableVM', nodeId:node.id}]);
+  expect(body.querySelector('[role=alert]').textContent).toContain('Нет свободного места');
+  expect(button(body, title).disabled).toBe(false);
+});
+
+test('спящая VM доступна для нового треда, отключение отправляется родителю', () => {
+  let selected, command;
+  const body = page({nodes: [{...computer, vmState: 'stopped'}, guest],
+    onthread: id => selected = id, request: async payload => command = payload});
+  expect(body.textContent).toContain('Lab VM · Спит');
+  expect(body.textContent).toContain('10 минут');
+  expect([...body.querySelectorAll('button')].filter(b => b.textContent === 'Отозвать').length).toBe(1);
+  button(body, 'Создать тред на Lab VM').click();
+  expect(selected).toBe(guest.id);
+  button(body, 'Отключить фоновую работу').click();
+  expect(command).toEqual({type:'disableVM', nodeId:node.id});
+});
+
+test('во время установки нет повторного запуска, после ошибки можно повторить', () => {
+  const loading = page({nodes: [{...computer, vmState:'starting'}]});
+  expect(loading.textContent).toContain('Запускаем');
+  expect(button(loading, 'Разрешить фоновую работу')).toBeUndefined();
+  let command;
+  const body = page({nodes: [{...computer, vmState:'error', vmError:'WSL недоступна'}, {...guest, vmState:'error', online:false}],
+    request: async payload => command = payload});
+  expect(body.querySelector('[role=alert]').textContent).toContain('WSL недоступна');
+  expect(body.textContent).toContain('Lab VM · Ошибка запуска');
+  button(body, 'Повторить запуск').click();
+  expect(command).toEqual({type:'enableVM', nodeId:node.id});
+});
+
+test('новый тред в VM сразу получает папку гостя и Codex', async () => {
+  let created;
+  const body = page({...thread, nodes: [guest], initialNodeId:guest.id, oncreate: draft => created = draft},
+    async () => Response.json([{id:'demo', supportedReasoningEfforts:[]}]));
+  await new Promise(setImmediate);
+  expect(body.textContent).toContain(guest.name);
+  expect(body.querySelector('input[placeholder="Абсолютный путь"]')).toBeNull();
+  button(body, 'Создать тред').click();
+  expect(created).toMatchObject({nodeId:guest.id, folder:guest.home, harness:'codex'});
+});

@@ -150,6 +150,8 @@ function requireReplyHost(cmd:any) {
 // A tab can turn its own ordinary draft into a private command by adding a suffix.
 const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
+  enableVM: cmd => nodes.configureVM(cmd.nodeId,true),
+  disableVM: cmd => nodes.configureVM(cmd.nodeId,false),
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),

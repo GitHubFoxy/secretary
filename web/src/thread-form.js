@@ -8,10 +8,11 @@ export function allowedHarnesses(nodes, id) {
 export function selectDraft(drafts, session, nodes, nodeId = session.node_id ?? null) {
   const saved = drafts.find(d => d.nodeId === nodeId);
   if (saved) return saved;
+  const node = nodes.find(n => n.id === nodeId);
   const allowed = allowedHarnesses(nodes, nodeId);
   const keep = !allowed || allowed.includes(session.harness);
   drafts.push({
-    nodeId, folder: '',
+    nodeId, folder: node?.parentNodeId ? node.home : '',
     harness: keep ? session.harness : harnesses.find(h => allowed.includes(h.value))?.value,
     model: keep ? session.model : '',
     reasoning: keep ? session.reasoning ?? null : null,
