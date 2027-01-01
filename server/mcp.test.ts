@@ -1,3 +1,4 @@
+import { reconcileAssignments } from './assignment-watch';
 import { AndroidActions } from './android';
 import { chatPage } from './chat';
 import * as knowledge from './knowledge';
@@ -3651,3 +3652,87 @@ for (const busy of [false, true]) test(busy
   expect(secretary.queue.list()).toHaveLength(0);
   expect(receipts.values()).toEqual(steps.map(step => [step,root,'reported']));
 });
+
+for (const scenario of ['steer', 'follow_up', 'verified'] as const) test(
+  'HTTP MCP: учёт поручения после отчёта в активном ходе — '+scenario, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-watch-'));
+    const open = () => setup(dir, undefined, undefined, undefined, [], undefined, join(dir, 'state.db'));
+    let env = open();
+    try {
+      const {sessions, calls, db, callTool} = env;
+      const secretary = sessions.get(1);
+      const specialist = await sessions.create({folder:dir, parentId:1, harness:'codex', model:'test', reasoning:null});
+      const owner = (text:string) => secretary.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+      owner('MAIN');
+      calls[0].start();
+      const root = secretary.requestSource!;
+      const live:string[] = [];
+      calls[0].options.onSteer!(async (text, dispatch) => {
+        dispatch();
+        live.push(text);
+        return 'accepted';
+      });
+      const send = async (mode:string, message:string, index:number) => {
+        const args = {id:specialist.id, message, mode, clientMessageId:crypto.randomUUID()};
+        const result = await callTool(1, 'send', args);
+        expect(result.isError).toBe(false);
+        const step = result.data.queueId;
+        calls[index].start();
+        expect((await callTool(1, 'send', args)).data).toMatchObject({queueId:step,delivery:'accepted'});
+        calls[index].answer('RESULT-'+index);
+        await Bun.sleep(0);
+        expect(live).toHaveLength(index);
+        expect(live[index-1]).toContain('RESULT-'+index);
+        return step;
+      };
+      const first = await send('follow_up', 'TASK', 1);
+      const independent = scenario === 'follow_up';
+      const last = independent ? await send('follow_up', 'NEW TASK', 2) : await send('steer', 'CONTINUE TASK', 2);
+      calls[0].answer('DONE');
+      await Bun.sleep(0);
+      expect(db.query("SELECT parent,turn_id,state FROM request_steps WHERE kind='report' ORDER BY id").values())
+        .toEqual([[first,root,'reported'],[last,root,'reported']]);
+      const watches = () => env.db.query('SELECT task,step,root,owner,phase FROM assignment_watch ORDER BY task').values();
+      const before = watches();
+      if (scenario === 'verified') {
+        owner('Проверено по просьбе №'+root);
+        calls[3].start();
+        calls[3].answer('DONE');
+        await Bun.sleep(0);
+        expect(db.query('SELECT verified IS NOT NULL FROM request_steps WHERE id=?').values(root)).toEqual([[1]]);
+      }
+      const due = Date.now()+120000;
+      reconcileAssignments(sessions, Date.now());
+      await Bun.sleep(0);
+      expect(calls).toHaveLength(scenario === 'verified' ? 4 : 3);
+      env.server.stop(true);
+      db.close();
+      env = open();
+      env.sessions.resumePending();
+      await Bun.sleep(0);
+      expect(env.calls).toHaveLength(0);
+      expect(watches()).toEqual(before);
+      reconcileAssignments(env.sessions, due);
+      reconcileAssignments(env.sessions, due);
+      await Bun.sleep(0);
+      if (scenario === 'verified') {
+        expect(env.calls).toHaveLength(0);
+        return;
+      }
+      expect(env.calls).toHaveLength(1);
+      expect(env.calls[0].options.assignmentCheck).toBe(true);
+      const checked = env.db.query('SELECT task FROM assignment_watch WHERE attempts>0 ORDER BY task').values();
+      env.calls[0].start();
+      env.calls[0].answer('NO_REPLY');
+      await Bun.sleep(0);
+      const row = (task:number, step:number) => [task,step,root,specialist.id,'review'];
+      expect({before,checked}).toEqual({
+        before: independent ? [row(first,first),row(last,last)] : [row(first,last)],
+        checked: [[first]],
+      });
+    } finally {
+      env.server.stop(true);
+      env.db.close();
+      await rm(dir, {recursive:true, force:true});
+    }
+  });
