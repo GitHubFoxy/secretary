@@ -211,7 +211,16 @@ export function checkEvidence(db:Database,owner:number,step:number,after:number)
 
 export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
   const db=sessions.db;
-  const rows=db.query<Watch,[number]>(`SELECT w.*,u.ticket,r.state,r.result,s.status,s.harness FROM assignment_watch w
+  const parked=db.query<{owner:number;id:number},[]>(`SELECT w.owner,q.id FROM update_wait u
+    JOIN assignment_watch w ON w.step=u.step AND w.phase='waiting'
+    JOIN request_steps m ON m.parent=w.step AND m.kind='resume' AND m.state='queued'
+    JOIN pending_messages q ON q.id=m.id AND q.session_id=w.owner
+    WHERE u.verified=1 AND u.restarted=1 AND json_extract(q.images,'$.updateTicket')=u.ticket`).all();
+  for (const {owner,id} of parked) {
+    const session=sessions.get(owner);
+    if (session.queue.releaseVerified(id)) session.resumePending(true);
+  }
+  const rows=db.query<Watch,[number,number]>(`SELECT w.*,u.ticket,r.state,r.result,s.status,s.harness FROM assignment_watch w
     LEFT JOIN update_wait u ON u.step=w.step AND u.verified=1 AND u.restarted=1
     LEFT JOIN request_steps r ON r.id=w.step JOIN sessions s ON s.id=w.owner
     JOIN request_steps parent ON parent.id=w.root

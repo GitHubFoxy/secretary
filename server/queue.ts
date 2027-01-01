@@ -84,6 +84,11 @@ function canLaunch(item: Message, failures: number | null, mode: Selection) {
 // The row leaves pending_messages in the same transaction that writes the event, so a crash can't keep both or neither.
 export class MessageQueue {
   private items: Message[];
+  private awaitingVerification = new Set<number>();
+
+  releaseVerified(id:number) {
+    return this.awaitingVerification.delete(id);
+  }
 
   constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false) {
     // A legacy interrupted queue has no receipt proving why launch stopped.
@@ -94,14 +99,13 @@ export class MessageQueue {
       SELECT * FROM ${pendingWithReceipts} p
       WHERE p.session_id = ? ORDER BY p.urgent DESC, p.id
     `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number; launch_failures: number | null }[];
-    // Keep an unsent update continuation on disk across a rollback. In-flight rows
-    // must still go through the normal uncertain-delivery path.
-    this.items = rows.filter(row => {
-      if (row.in_flight || !row.images.includes('"updateTicket"')) return true;
-      const ticket = JSON.parse(row.images).updateTicket;
-      return !ticket || !db.query('SELECT 1 FROM update_wait WHERE ticket=? AND restarted=0').get(ticket);
-    }).map(row => {
+    this.items = rows.map(row => {
       const saved = JSON.parse(row.images);
+      // A rollback invalidates the receipt, not the queued ID. In-flight rows
+      // still follow the ordinary uncertain-delivery path.
+      if (!row.in_flight && saved.updateTicket &&
+          db.query('SELECT 1 FROM update_wait WHERE ticket=? AND verified=0').get(saved.updateTicket))
+        this.awaitingVerification.add(row.id);
       if (!row.in_flight && saved.launching) {
         const used = saved.launchCount ?? Math.max(0,row.launch_failures ?? 0) + 1;
         this.saveFailure(row.id,used,Date.now(),0,saved.failureKind ?? 'interrupted');
@@ -129,9 +133,10 @@ export class MessageQueue {
   }
 
   get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
-  private get available() { return this.items.filter(item => !item.uncertain); }
+  private get available() { return this.items.filter(item => !item.uncertain && !this.awaitingVerification.has(item.id)); }
   get length() { return this.available.length; }
   private visible(item: Message) {
+    if (this.awaitingVerification.has(item.id)) return false;
     return !item.system || this.launchState(item).failures !== 0;
   }
 

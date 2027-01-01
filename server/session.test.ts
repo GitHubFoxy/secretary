@@ -6232,7 +6232,7 @@ test('Рестарт до NO_REPLY: только после verified выпол�
 
 import {runningRevision} from './update-receipt';
 
-test('Откат до отправки сохраняет тот же resume до возврата проверенной версии',async()=>{
+test('Откат после постановки: A → B → A сохраняет ID и требует новой проверки',async()=>{
   const {db,sessions,worker,calls}=await delegatedWatch();
   const sha=runningRevision();
   const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision:sha}) as {ticket:string};
@@ -6260,10 +6260,48 @@ test('Откат до отправки сохраняет тот же resume д�
   back.sessions.resumePending();
   reconcileAssignments(back.sessions);
   await tick();
+  expect(back.calls).toHaveLength(0);
+  expect(db.query('SELECT restarted,verified FROM update_wait').values()).toEqual([[1,0]]);
+  verifyUpdate(db,ticket,sha);
+  reconcileAssignments(back.sessions);
+  reconcileAssignments(back.sessions);
+  await tick();
   expect(back.calls).toHaveLength(1);
   back.calls[0].start();
   expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
   expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toEqual(queued);
+  back.calls[0].answer('NO_REPLY');
+  await tick();
+});
+
+for (const rollback of [true,false]) test('До постановки: '+(rollback?'A → B → A требует новой проверки':'A → A сохраняет квитанцию'),async()=>{
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const sha=runningRevision();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision:sha}) as {ticket:string};
+  calls[0].answer('NO_REPLY');
+  await tick();
+  setup(db);
+  verifyUpdate(db,ticket,sha);
+  if (rollback) {
+    db.run('UPDATE update_wait SET revision=?',[revision]);
+    const other=setup(db);
+    reconcileAssignments(other.sessions);
+    expect(other.calls).toHaveLength(0);
+    expect(()=>verifyUpdate(db,ticket,sha)).toThrow();
+    db.run('UPDATE update_wait SET revision=?',[sha]);
+  }
+  const back=setup(db);
+  reconcileAssignments(back.sessions);
+  await tick();
+  if (rollback) {
+    expect(back.calls).toHaveLength(0);
+    expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toHaveLength(0);
+    verifyUpdate(db,ticket,sha);
+  }
+  reconcileAssignments(back.sessions);
+  await tick();
+  expect(back.calls).toHaveLength(1);
+  back.calls[0].start();
   back.calls[0].answer('NO_REPLY');
   await tick();
 });

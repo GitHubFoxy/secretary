@@ -18,7 +18,9 @@ export function observeUpdate(db:Database) {
   let revision='';
   try { revision=runningRevision(); }
   catch { console.warn('Версия Host неизвестна, продолжение приостановлено'); }
-  db.run('UPDATE update_wait SET restarted=(revision=?)',[revision]);
+  // A different (or unreadable) installation revokes the receipt even if the old SHA returns.
+  db.run(`UPDATE update_wait SET restarted=(revision=?1),
+    verified=CASE WHEN revision=?1 THEN verified ELSE 0 END`,[revision]);
 }
 
 // The ticket identifies one installation, even when re-installing the same revision.
