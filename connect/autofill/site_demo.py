@@ -1,4 +1,8 @@
 """Локальная демонстрация. Не использовать для защиты данных."""
+import secrets
+from hashlib import sha256
+from threading import Lock
+from urllib.parse import urlencode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "login.localhost:8765"
@@ -7,8 +11,8 @@ FORM = """
 <h1>Вход в тестовый профиль</h1>
 <p>Выберите сохранённую запись в браузере.</p>
 <form action="/enter" method="post">
-<label>Пользователь<input id="account" autocomplete="username" required></label>
-<label>Пароль<input id="pass" type="password" autocomplete="current-password" required></label>
+<label>Пользователь<input id="account" name="username" autocomplete="username" required></label>
+<label>Пароль<input id="pass" name="password" type="password" autocomplete="current-password" required></label>
 <button>Войти</button>
 <small>Ожидается автозаполнение браузера</small><aside></aside>
 </form>"""
@@ -26,7 +30,24 @@ form:has(#account:autofill):has(#pass:autofill) small{display:none}
 """
 
 
+class DemoServer(ThreadingHTTPServer):
+    def __init__(self, port, password):
+        expected = urlencode({"username": "synthetic", "password": password})
+        self.digest = sha256(expected.encode()).digest()
+        self.lock = Lock()
+        super().__init__(("127.0.0.1", port), Site)
+
+    def authenticate(self, body):
+        with self.lock:
+            if self.digest is None or not secrets.compare_digest(self.digest, sha256(body).digest()):
+                return False
+            self.digest = None
+            return True
+
+
 class Site(BaseHTTPRequestHandler):
+    timeout = 3
+
     def log_message(self, *args):
         pass
 
@@ -57,10 +78,16 @@ class Site(BaseHTTPRequestHandler):
     def do_POST(self):
         if (not self.allowed() or self.path != "/enter" or
                 self.headers.get_all("Origin") != [ORIGIN] or
-                self.headers.get_all("Content-Length") != ["0"] or "Transfer-Encoding" in self.headers):
+                "Transfer-Encoding" in self.headers):
             return self.deny()
-        self.page(201, "<h1>Тестовый вход выполнен</h1><p>Сайт получил пустую форму. Проверки пароля на сервере нет.</p>")
-
-
-if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 8765), Site).serve_forever()
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
+                or len(lengths[0]) > 3 or int(lengths[0]) > 256):
+            return self.page(400, "")
+        size = int(lengths[0])
+        if size and self.headers.get_all("Content-Type") != ["application/x-www-form-urlencoded"]:
+            return self.page(415, "")
+        body = self.rfile.read(size)
+        if len(body) != size or not self.server.authenticate(body):
+            return self.page(401, "<h1>Вход отклонён</h1>")
+        self.page(201, "<h1>Одноразовый вход подтверждён</h1>")

@@ -2,14 +2,12 @@
 set -euo pipefail
 # Только внутри check-browser.sh с отдельным X-сервером.
 [[ $PWD == /site && $HOME == /tmp && ! -e /tmp/test && ! -e /sys/class/net ]]
-python3 -B site_demo.py &
-server=$!
 /usr/lib/chromium/chromium --no-sandbox --disable-gpu --disable-dev-shm-usage \
   --no-first-run --no-default-browser-check --disable-background-networking --disable-sync \
   --password-store=basic --user-data-dir=/tmp/test --window-size=1200,850 --window-position=0,0 \
-  about:blank >/tmp/browser.log 2>&1 &
+  about:blank >/dev/null 2>&1 &
 browser=$!
-trap 'kill "$browser" "$server" 2>/dev/null || true; wait || true' EXIT
+trap 'kill "$browser" ${server:+"$server"} 2>/dev/null || true; wait || true' EXIT
 
 win=$(xdotool search --sync --onlyvisible --limit 1 --class chromium)
 xdotool windowfocus "$win"
@@ -34,18 +32,38 @@ xdotool type --delay 50 http://login.localhost:8765/
 xdotool key Tab
 xdotool type synthetic
 xdotool key Tab
-xdotool type syntheticfixture
+[[ $(xdotool getwindowfocus getwindowname) == 'Password Manager - Chromium' ]]
+python3 -B - <<'PYTHON' &
+import secrets
+import subprocess
+from site_demo import DemoServer
+
+password = secrets.token_hex(24)
+with DemoServer(8765, password) as server:
+    subprocess.run(["xdotool", "type", "--delay", "25", "--file", "-"],
+                   input=password.encode(), check=True)
+    del password
+    open("/tmp/ready", "x").close()
+    server.serve_forever()
+PYTHON
+server=$!
+until [[ -f /tmp/ready ]]; do
+  kill -0 "$server"
+  sleep .1
+done
 sleep 1
 xdotool mousemove 806 724 click 1
 sleep 1
 navigate http://other.localhost:8765/ 'Connect 403'
 echo 'other.localhost:8765 — 403'
-navigate http://login.localhost:8765/ 'Connect 200'
-sleep 1
-# На сайте только жест и переход к кнопке. Никакого ввода в поля формы.
-xdotool mousemove 280 450 click 1
-sleep 1
-xdotool key Tab Escape Tab Escape Tab Return
-sleep 2
-[[ $(xdotool getwindowfocus getwindowname) == 'Connect 201 - Chromium' ]]
-echo 'login.localhost:8765 — 200 → 201, пустой POST'
+for expected in 201 401; do
+  navigate http://login.localhost:8765/ 'Connect 200'
+  sleep 1
+  # На сайте только жест и переход к кнопке.
+  xdotool mousemove 280 450 click 1
+  sleep 1
+  xdotool key Tab Escape Tab Escape Tab Return
+  sleep 2
+  [[ $(xdotool getwindowfocus getwindowname) == "Connect $expected - Chromium" ]]
+  echo "login.localhost:8765 — 200 → $expected"
+done
