@@ -1,6 +1,7 @@
 import { goKey } from './opencode-limits';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { withAgyHooks } from './agy-hooks';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
@@ -267,15 +268,19 @@ function versionAtLeast(version: unknown, min: [number, number, number]): boolea
   return true;
 }
 
-export const agyTurn: Turn = (options, text, images) => acpTurn({
+export const agyTurn: Turn = (options, text, images) => withAgyHooks(homedir(), dir => acpTurn({
   name: 'Antigravity CLI',
-  launch: agyLaunch,
+  launch: async options => {
+    const launch = await agyLaunch(options);
+    launch.args.push('--gemini-dir', dir);
+    return launch;
+  },
   capabilities: {},
   checkAgentInfo: info => {
     if (!versionAtLeast(info?.version, [1, 5, 31]))
       throw new Error(`AGY ${info?.version ?? 'неизвестной версии'} сохраняет секреты MCP: обновите AGY до версии 1.5.31 или новее`);
   },
-  // У agy acp нет флага запрета отдельных инструментов. Это инструкция, не блокировка.
+  // Сохраняем подсказку на случай сбоя hook (AGY продолжает выполнение).
   sessionMeta: options => {
     const rule = 'Не запускай нативных субагентов. Делегируй только через MCP Secretary (send), если он доступен. Иначе выполняй задачу самостоятельно.';
     const append = [options.systemPrompt, rule].filter(Boolean).join('\n\n');
@@ -291,4 +296,4 @@ export const agyTurn: Turn = (options, text, images) => acpTurn({
   authError: message => /auth(?:entication)? required|auth_required|please sign in|not logged in/i.test(message)
     ? 'Antigravity CLI требует входа. На Host выполните: agy login'
     : null,
-}, options, text, images);
+}, options, text, images));
