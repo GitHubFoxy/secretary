@@ -6333,7 +6333,7 @@ test('Рестарт до NO_REPLY: только после verified выпол�
 
 import {runningRevision} from './update-receipt';
 
-test('Откат после постановки: A → B → A сохраняет ID и требует новой проверки',async()=>{
+async function queuedUpdate() {
   const {db,sessions,worker,calls}=await delegatedWatch();
   const sha=runningRevision();
   const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision:sha}) as {ticket:string};
@@ -6346,6 +6346,34 @@ test('Откат после постановки: A → B → A сохраняе
     target.queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},route:ReportRoute.Secretary,commit});
   });
   reconcileAssignments(restored.sessions);
+  return {db,target,sha,ticket};
+}
+
+test('Истёкший повтор после обновления не запускается ни по ID, ни после рестарта',async()=>{
+  const {db,target}=await queuedUpdate();
+  const queue=target.queue;
+  const [item]=queue.peek();
+  expect(item).toBeDefined();
+  queue.recordFailure([item],new Error('ETIMEDOUT'));
+  expect(queue.select('retry').items).toEqual([item]);
+  db.run("UPDATE pending_messages SET images=json_set(images,'$.expiresAt',1,'$.retryAt',1) WHERE id=?",[item.id]);
+  expect(queue.select('retry').items).toEqual([]);
+  expect(queue.select('next',item.id).items).toEqual([]);
+  const counters=()=>db.query("SELECT launch_failures,json_extract(images,'$.updateFailures') FROM pending_messages WHERE id=?").values(item.id);
+  expect(counters()).toEqual([[-3,-3]]);
+  const back=setup(Database.deserialize(db.serialize()));
+  back.sessions.resumePending();
+  reconcileAssignments(back.sessions);
+  await tick();
+  expect(back.calls).toHaveLength(0);
+  expect(back.sessions.get(target.id).queue.select('resume').items).toEqual([]);
+  expect(queue.promote(item.id,[],true)).toBe(item);
+  expect(counters()).toEqual([[-3,0]]);
+  expect(queue.select('next').items).toEqual([item]);
+});
+
+test('Откат после постановки: A → B → A сохраняет ID и требует новой проверки',async()=>{
+  const {db,sha,ticket}=await queuedUpdate();
   const queued=db.query("SELECT id FROM request_steps WHERE kind='resume'").values();
   expect(queued).toHaveLength(1);
   expect(db.query('SELECT revision FROM release_wait').values()).toEqual([[sha]]);

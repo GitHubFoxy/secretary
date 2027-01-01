@@ -44,8 +44,20 @@ test('Host после штатного завершения и потери си
     // Installer commits while Host is offline. No live notification can arrive.
     const wrong=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,'b'.repeat(40)],{cwd:home,env});
     expect(wrong.exitCode).not.toBe(0);
-    const receipt=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,revision],{cwd:home,env});
-    expect(receipt.exitCode).toBe(0);
+    // Lose the installer ACK immediately after SQLite commits, before even closing the writer.
+    const writer=join(home,'writer.ts');
+    writeFileSync(writer,`import {Database} from 'bun:sqlite';
+      import {verifyUpdate} from ${JSON.stringify(join(import.meta.dir,'update-receipt.ts'))};
+      const db=new Database(process.env.HOME+'/.secretary/secretary.sqlite');
+      verifyUpdate(db,process.argv[2],process.argv[3]);
+      process.exit(23);`);
+    const loseAck=()=>{
+      const receipt=Bun.spawnSync([process.execPath,writer,ticket,revision],{cwd:home,env});
+      expect(receipt.exitCode).toBe(23);
+      expect(db.query('SELECT verified FROM release_wait WHERE ticket=?').values(ticket)).toEqual([[1]]);
+      console.log('SQLite commit survived loss of installer ACK');
+    };
+    loseAck();
     const legacy=join(import.meta.dir,'../legacy-101ac6c8/server');
     if (existsSync(legacy)) {
       db.run('CREATE TABLE recent_data(value TEXT)');
@@ -56,8 +68,7 @@ test('Host после штатного завершения и потери си
       expect(db.query('SELECT verified FROM release_wait').values()).toEqual([[0]]);
       expect(db.query('SELECT * FROM recent_data').values()).toEqual([['after-install']]);
       console.log('101ac6c8 rollback: no resume, recent data preserved, fresh verification required');
-      const fresh=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,revision],{cwd:home,env});
-      expect(fresh.exitCode).toBe(0);
+      loseAck();
     }
     await boot(1);
     if (existsSync(legacy)) {
