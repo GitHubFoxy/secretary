@@ -37,17 +37,17 @@ test('серия ограничена чатом, идентификатором
   expect(rows[0].albumItems).toEqual([a,b]);
 });
 
-test('одиночное фото, несколько фото, видео и документ сохраняют порядок',()=>{
+test('документы идут за медиа, видео и аудио разделяют серии фото',()=>{
   const one = file('one');
-  const doc = {...one,type:'application/pdf'};
+  const doc = {...file('first'),type:'application/pdf'};
+  const note = {...file('second'),type:'text/plain'};
   const video = {type:'image/jpeg',video:{time:0}};
+  const audio = {...file('sound'),type:'audio/mpeg'};
   const preview = {type:'image/jpeg',url:'blob:thumb',original:file('original')};
-  const items = albumAttachments([one,doc,preview,one,video]);
-  expect(items).toHaveLength(4);
-  expect(items[0]).toBe(one);
-  expect(items[1]).toBe(doc);
-  expect(items[2].photos[0]).toMatchObject({thumb:'blob:thumb',src:'/files/original/original.png'});
-  expect(items[3]).toBe(video);
+  const source = Object.freeze([one,doc,preview,video,one,note,audio,one]);
+  const [album,...rest] = albumAttachments(source);
+  expect(album.photos[1]).toMatchObject({thumb:'blob:thumb',src:'/files/original/original.png'});
+  expect(rest).toEqual([video,one,audio,one,doc,note]);
   for (const n of [2,3,6,24]) {
     const files = Array.from({length:n},(_,i)=>({...file(String(i)),caption:String(i)}));
     const [album] = albumAttachments(files);
@@ -55,9 +55,9 @@ test('одиночное фото, несколько фото, видео и д
   }
 });
 
-test('вложения владельца не меняют места и сохраняют оригинал для скачивания',()=>{
+test('фото владельца сохраняют порядок и сохраняют оригинал для скачивания',()=>{
   const a = file('a'), b = file('b'), doc = {...file('doc'),type:'application/pdf'};
-  expect(ownerAttachments([a,doc,b])).toEqual([a,doc,b]);
+  expect(ownerAttachments([a,doc,b])[1]).toBe(doc);
   const thumb = id => ({type:'image/png',url:'blob:'+id,originalId:id});
   const [album] = ownerAttachments([thumb('b'),thumb('a'),a,b]);
   expect(album.photos.map(p=>p.original)).toEqual([a,b]);
@@ -65,7 +65,7 @@ test('вложения владельца не меняют места и сох
   expect(album.photos.map(p=>p.src)).toEqual(['/files/a/a.png','/files/b/b.png']);
 });
 
-test('документ остаётся между фото и видео после загрузки превью и восстановления истории',()=>{
+test('документ идёт после фото и видео после загрузки превью и восстановления истории',()=>{
   const photo = file('01'), doc = {...file('note'),type:'text/plain',name:'note.txt'};
   const video = {...file('clip'),type:'video/mp4'};
   const thumb = {type:'image/jpeg',originalId:photo.id};
@@ -75,37 +75,36 @@ test('документ остаётся между фото и видео пос
     const message = {images:frames,files};
     for (const m of [message,JSON.parse(JSON.stringify(message))]) {
       const items = ownerAttachments([...m.images,...m.files]);
-      expect(items.map(item=>item.original ?? item)).toEqual(files);
-      expect(items[files.indexOf(video)].video.time).toBe(0);
+      expect(items.map(item=>item.original ?? item)).toEqual([...files.filter(f=>f !== doc),doc]);
+      expect(items.find(item=>item.original?.id === video.id).video.time).toBe(0);
     }
   }
 });
 
-test('в старой истории без originalId постер занимает место видео после документа',()=>{
+test('в старой истории без originalId постер занимает место видео перед документом',()=>{
   const photo = file('01'), doc = {...file('note'),type:'text/plain'};
   const video = {...file('clip'),type:'video/mp4'};
   const thumb = {type:'image/jpeg'}, poster = {...thumb,video:{time:0}};
   const items = ownerAttachments([thumb,poster,photo,doc,video]);
-  expect(items).toEqual([{...thumb,original:photo},doc,{...poster,original:video}]);
+  expect(items).toEqual([{...thumb,original:photo},{...poster,original:video},doc]);
 });
 
-test('после reload документ разделяет фото 04 и 05 в обеих лентах, смежные фото остаются альбомом',()=>{
-  const a = file('04'), b = file('05'), c = file('06');
-  const doc = {...file('note'), type:'text/plain', name:'note.txt'};
-  const clip = {...file('clip'), type:'video/webm', name:'clip.webm'};
-  for (const files of [[a,doc,b],[a,doc,clip],[a,doc,b,c]]) {
-    const images = files.filter(f=>f !== doc).map(f=>({
-      type:'image/jpeg', originalId:f.id, ...(f === clip ? {video:{time:0}} : {}),
-    }));
-    const row = JSON.parse(JSON.stringify({kind:'user',cleanVisible:true,cursor:1,files,images}));
+test('01, документ, 04, 05 образуют одну сетку перед документом в обеих лентах и после reload',()=>{
+  const photos = ['01','04','05'].map(file);
+  const doc = {...file('note'),type:'text/plain',name:'note.txt'};
+  const files = [photos[0],doc,...photos.slice(1)];
+  const images = photos.map(f=>({type:'image/jpeg',originalId:f.id,caption:f.name}));
+  const message = {kind:'user',cleanVisible:true,cursor:1,files,images,text:'Host mixed4'};
+  const saved = JSON.stringify(message);
+  for (const row of [message,JSON.parse(saved)]) {
     const [clean] = cleanMessages([row],[],[],1);
     for (const input of [[...row.images,...row.files],clean.images]) {
       const items = ownerAttachments(input);
-      expect(items).toHaveLength(3);
-      expect(items[0].original).toEqual(a);
+      expect(items).toHaveLength(2);
+      expect(items[0].photos.map(p=>p.original)).toEqual(photos);
+      expect(items[0].photos.map(p=>p.caption)).toEqual(photos.map(f=>f.name));
       expect(items[1]).toEqual(doc);
-      if (files.length === 4) expect(items[2].photos.map(p=>p.original)).toEqual([b,c]);
-      else expect(items[2].original).toEqual(files[2]);
     }
+    expect(JSON.stringify(row)).toBe(saved);
   }
 });

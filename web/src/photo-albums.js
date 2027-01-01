@@ -41,8 +41,12 @@ export function seriesPhotos(items) {
   return items.map(({files,text,cursor,seenAt}) => ({...photo(files[0]), caption:text, cursor, seenAt}));
 }
 
-// Group consecutive photos only, so a document or video keeps its position.
-export function albumAttachments(attachments) {
+export function albumAttachments(items) {
+  const attachments = [], documents = [];
+  for (const item of items) {
+    if (item.video || /^(image|video|audio)\//.test(item.type)) attachments.push(item);
+    else documents.push(item);
+  }
   const result = [];
   for (let i=0; i<attachments.length;) {
     const start = i;
@@ -53,7 +57,7 @@ export function albumAttachments(attachments) {
       i = start+1;
     }
   }
-  return result;
+  return result.concat(documents);
 }
 
 // Delivery sends previews separately. Only the originals include documents
