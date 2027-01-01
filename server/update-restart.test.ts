@@ -50,3 +50,45 @@ test('Host после штатного завершения и потери си
     await boot(1);
   } finally { db.close(); rmSync(home,{recursive:true,force:true}); }
 },30000);
+
+import {existsSync,chmodSync,readFileSync,readlinkSync,writeFileSync} from 'node:fs';
+
+test('Установщик отклоняет другой архив до остановки и откатывает переключение при отказе квитанции',()=>{
+  const home=mkdtempSync(join(tmpdir(),'install-'));
+  const root=join(home,'.secretary');
+  mkdirSync(root);
+  const path=join(root,'secretary.sqlite');
+  const db=openDatabase(path);
+  try {
+    prepareWatch(db);
+    const ticket=crypto.randomUUID();
+    const hash=new Bun.CryptoHasher('sha256').update('archive').digest('hex');
+    db.run('INSERT INTO update_wait(step,ticket,revision) VALUES(101,?,?)',[ticket,'b'.repeat(64)]);
+    symlinkSync('previous',join(root,'current'));
+    function stub(name:string,script:string) {
+      const file=join(home,name);
+      writeFileSync(file,'#!/bin/sh\nset -eu\n'+script);
+      chmodSync(file,0o700);
+    }
+    stub('systemctl','echo "$2" >> "$HOME/actions"');
+    stub('curl',`case "$*" in
+      *sha256*) printf %s "${hash}" > "$5";;
+      *tar.gz*) printf archive > "$5";;
+    esac`);
+    stub('tar',`/bin/mkdir -p "$4/server" "$4/web/dist"
+      for f in server/index.ts server/update.ts web/dist/index.html secretary; do : > "$4/$f"; done`);
+    writeFileSync(join(home,'health.ts'),"globalThis.fetch=async()=>Response.json({app:'secretary',ok:true})");
+    const install=()=>Bun.spawnSync([process.execPath,'--preload',join(home,'health.ts'),join(import.meta.dir,'update.ts'),ticket],
+      {cwd:home,env:{HOME:home,PATH:home}});
+    const mismatch=install();
+    expect(mismatch.exitCode).toBe(1);
+    expect(mismatch.stderr.toString()).toContain('не соответствует ожиданию');
+    expect(existsSync(join(home,'actions'))).toBe(false);
+    db.run('UPDATE update_wait SET revision=?',[hash]);
+    const rejected=install();
+    expect(rejected.exitCode).toBe(1);
+    expect(rejected.stderr.toString()).toContain('Нет ожидания');
+    expect(readlinkSync(join(root,'current'))).toBe('previous');
+    expect(readFileSync(join(home,'actions'),'utf8')).toBe('stop\nstart\nstop\nstart\n');
+  } finally { db.close(); rmSync(home,{recursive:true,force:true}); }
+});

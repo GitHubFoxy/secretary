@@ -2,6 +2,7 @@ import {eventById,parseEventRow} from './event-archive';
 import {agentAnswer} from './chat';
 import type {Database} from 'bun:sqlite';
 import type {Sessions} from './sessions';
+import {observeUpdate} from './update-receipt';
 import {SECRETARY_ID} from './session-id';
 
 const delays=[60_000,300_000,900_000];
@@ -38,6 +39,7 @@ export function prepareWatch(db:Database) {
       // Old holds have no trusted target. Keep the assignment waiting for a decision.
       db.run('DELETE FROM update_wait');
     }
+    observeUpdate(db);
     db.run(`CREATE TRIGGER IF NOT EXISTS update_wait_changed AFTER UPDATE OF phase,step,owner ON assignment_watch
       WHEN NEW.phase!='waiting' OR OLD.step!=NEW.step OR OLD.owner!=NEW.owner
       BEGIN DELETE FROM update_wait WHERE step=OLD.step; END`);
@@ -70,7 +72,9 @@ export function prepareWatch(db:Database) {
     db.run(`CREATE TRIGGER watch_resume AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
         UPDATE assignment_watch SET step=NEW.id,
-          phase=CASE WHEN phase IN ('retry','review') THEN 'open' ELSE phase END,
+          phase=CASE WHEN phase IN ('retry','review') OR (phase='waiting' AND EXISTS(
+            SELECT 1 FROM update_wait WHERE step=NEW.parent AND verified=1 AND restarted=1))
+            THEN 'open' ELSE phase END,
           due=unixepoch()*1000+${delays[0]}
         WHERE step=NEW.parent AND owner=NEW.session;
       END`);
@@ -181,7 +185,12 @@ export function continuationTask(db:Database,kind:'send'|'resume',parent:number)
 export function canDispatch(db:Database,owner:number,task:number,message:number) {
   return !!db.query(`SELECT 1 FROM assignment_watch w JOIN request_steps p ON p.id=w.root
     JOIN request_steps m ON m.id=? AND m.session=?
-    WHERE w.task=? AND w.phase IN ('open','retry','review')
+    LEFT JOIN pending_messages q ON q.id=m.id
+    WHERE w.task=? AND CASE WHEN json_extract(q.images,'$.updateTicket') IS NOT NULL
+      THEN w.phase='waiting' AND m.kind='resume' AND w.owner=m.session AND EXISTS(
+        SELECT 1 FROM update_wait WHERE step=w.step AND verified=1 AND restarted=1
+          AND ticket=json_extract(q.images,'$.updateTicket'))
+      ELSE w.phase IN ('open','retry','review') END
     AND (m.id=w.step OR m.parent=w.step OR (m.kind='send' AND EXISTS(
       SELECT 1 FROM request_steps receipt WHERE receipt.id=m.parent AND receipt.parent=w.step AND receipt.kind='report')))
     AND p.replaced IS NULL AND p.verified IS NULL AND p.state!='cancelled'`).get(message,owner,task);
@@ -247,12 +256,13 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
         const text=interrupted
           ? `Ход поручения №${w.task} прерван до фиксации ответа. Обновление проверено установщиком. Только сверь локальные свидетельства и сообщи Secretary следующий безопасный шаг. Не повторяй установку, команды и отправки.`
           : `Обновление проверено установщиком. Продолжи поручение №${w.task} с последней проверенной точки (${w.checkpoint ?? 'см. историю'}). Сначала сверь результат. Не повторяй установку, команды и отправки.`;
-        session.enqueueAssignment(interrupted ? 'check' : 'continue',text,w.step,()=>{
-          const claim=db.query(`UPDATE assignment_watch SET phase='open',failures=0,attempts=0,due=?
+        session.enqueueAssignment(interrupted ? 'check' : 'continue',text,w.step,id=>{
+          const claim=db.query(`UPDATE assignment_watch SET failures=0,attempts=0,due=?
             WHERE task=? AND step=? AND owner=? AND phase='waiting'
             AND EXISTS (SELECT 1 FROM update_wait WHERE step=? AND ticket=? AND verified=1 AND restarted=1)`)
             .run(now+delays[0],w.task,w.step,w.owner,w.step,w.ticket);
           if (!claim.changes) throw Error('Ожидание обновления уже закрыто');
+          db.run("UPDATE pending_messages SET images=json_set(images,'$.updateTicket',?) WHERE id=?",[w.ticket,id]);
         });
         continue;
       }

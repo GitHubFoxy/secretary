@@ -31,6 +31,14 @@ try {
   const checksum = (await Bun.file(join(staging, 'secretary.tar.gz.sha256')).text()).trim().split(/\s+/)[0];
   const hash = new Bun.CryptoHasher('sha256').update(await Bun.file(join(staging, 'secretary.tar.gz')).arrayBuffer()).digest('hex');
   if (!/^[a-f0-9]{64}$/.test(checksum) || checksum !== hash) throw new Error('Контрольная сумма релиза не совпадает');
+  const ticket = process.argv[2];
+  if (ticket) {
+    const db=new Database(join(folder,'secretary.sqlite'),{readonly:true});
+    try {
+      if (!db.query('SELECT 1 FROM update_wait WHERE ticket=? AND revision=? AND verified=0').get(ticket,hash))
+        throw Error('Загруженный выпуск не соответствует ожиданию');
+    } finally { db.close(); }
+  }
   mkdirSync(release, { recursive: true });
   run('tar', '-xzf', join(staging, 'secretary.tar.gz'), '-C', release);
   for (const file of ['server/index.ts', 'web/dist/index.html', 'secretary', 'server/update.ts'])
@@ -47,12 +55,12 @@ try {
   switched = true;
   run('systemctl', '--user', 'start', 'secretary.service');
   run('curl', '--retry', '10', '--retry-delay', '1', '--retry-connrefused', '--fail', '--silent', '--show-error', 'http://127.0.0.1:3000/');
-  const ticket = process.argv[2];
   if (ticket) {
     const health = await fetch('http://127.0.0.1:3000/health',{signal:AbortSignal.timeout(5000)});
     const status = await health.json();
     if (!health.ok || status.ok!==true || status.app!=='secretary') throw Error('Служба не прошла проверку');
   }
+  if (ticket) recordUpdate(ticket,hash);
   committed = true;
   rmSync(join(folder, 'backup'), { recursive: true, force: true });
   renameSync(backup, join(folder, 'backup'));
@@ -60,7 +68,6 @@ try {
     const path = join(folder, 'releases', name);
     if (path !== previous && path !== release) rmSync(path, { recursive: true, force: true });
   }
-  if (ticket) recordUpdate(ticket,hash);
   console.log('\nОбновление завершено.');
 } catch (error) {
   console.error('Ошибка обновления:', error);

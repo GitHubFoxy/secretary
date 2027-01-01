@@ -94,7 +94,13 @@ export class MessageQueue {
       SELECT * FROM ${pendingWithReceipts} p
       WHERE p.session_id = ? ORDER BY p.urgent DESC, p.id
     `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number; launch_failures: number | null }[];
-    this.items = rows.map(row => {
+    // Keep an unsent update continuation on disk across a rollback. In-flight rows
+    // must still go through the normal uncertain-delivery path.
+    this.items = rows.filter(row => {
+      if (row.in_flight || !row.images.includes('"updateTicket"')) return true;
+      const ticket = JSON.parse(row.images).updateTicket;
+      return !ticket || !db.query('SELECT 1 FROM update_wait WHERE ticket=? AND restarted=0').get(ticket);
+    }).map(row => {
       const saved = JSON.parse(row.images);
       if (!row.in_flight && saved.launching) {
         const used = saved.launchCount ?? Math.max(0,row.launch_failures ?? 0) + 1;

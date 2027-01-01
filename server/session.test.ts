@@ -6229,3 +6229,41 @@ test('Рестарт до NO_REPLY: только после verified выпол�
   check.answer('NO_REPLY');
   await tick();
 });
+
+import {runningRevision} from './update-receipt';
+
+test('Откат до отправки сохраняет тот же resume до возврата проверенной версии',async()=>{
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const sha=runningRevision();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision:sha}) as {ticket:string};
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  verifyUpdate(db,ticket,sha);
+  const target=restored.sessions.get(worker.id);
+  spyOn(target,'enqueueAssignment').mockImplementation((_mode,text,parent,commit)=>{
+    target.queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},route:ReportRoute.Secretary,commit});
+  });
+  reconcileAssignments(restored.sessions);
+  const queued=db.query("SELECT id FROM request_steps WHERE kind='resume'").values();
+  expect(queued).toHaveLength(1);
+  expect(db.query('SELECT revision FROM update_wait').values()).toEqual([[sha]]);
+  db.run('UPDATE update_wait SET revision=?',[revision]);
+  const wrong=setup(db);
+  wrong.sessions.resumePending();
+  reconcileAssignments(wrong.sessions,Date.now()+3600000);
+  await tick();
+  expect(wrong.calls).toHaveLength(0);
+  expect(db.query('SELECT id FROM pending_messages').values()).toEqual(queued);
+  db.run('UPDATE update_wait SET revision=?',[sha]);
+  const back=setup(db);
+  back.sessions.resumePending();
+  reconcileAssignments(back.sessions);
+  await tick();
+  expect(back.calls).toHaveLength(1);
+  back.calls[0].start();
+  expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
+  expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toEqual(queued);
+  back.calls[0].answer('NO_REPLY');
+  await tick();
+});
