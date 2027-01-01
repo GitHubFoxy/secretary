@@ -1,3 +1,4 @@
+import { recordUpdate } from './update-receipt';
 import { Database } from 'bun:sqlite';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -45,6 +46,12 @@ try {
   switched = true;
   run('systemctl', '--user', 'start', 'secretary.service');
   run('curl', '--retry', '10', '--retry-delay', '1', '--retry-connrefused', '--fail', '--silent', '--show-error', 'http://127.0.0.1:3000/');
+  const ticket = process.argv[2];
+  if (ticket) {
+    const health = await fetch('http://127.0.0.1:3000/health',{signal:AbortSignal.timeout(5000)});
+    const status = await health.json();
+    if (!health.ok || status.ok!==true || status.app!=='secretary') throw Error('Служба не прошла проверку');
+  }
   committed = true;
   rmSync(join(folder, 'backup'), { recursive: true, force: true });
   renameSync(backup, join(folder, 'backup'));
@@ -52,6 +59,7 @@ try {
     const path = join(folder, 'releases', name);
     if (path !== previous && path !== release) rmSync(path, { recursive: true, force: true });
   }
+  if (ticket) recordUpdate([ticket]);
   console.log('\nОбновление завершено.');
 } catch (error) {
   console.error('Ошибка обновления:', error);

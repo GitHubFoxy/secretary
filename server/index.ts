@@ -461,6 +461,7 @@ const appsChanged = () => publish({ type: 'apps_changed' });
 serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: camera.request });
 servePreview();
 sessions.resumePending();
+db.run('UPDATE update_wait SET restarted=1 WHERE restarted=0');
 sessions.schedules.tick();
 reconcileAssignments(sessions);
 setInterval(() => {

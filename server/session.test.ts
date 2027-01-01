@@ -6138,3 +6138,56 @@ test('сжатие Specialist при нехватке памяти показы�
   expect(chatPage(db,s.id).messages.filter(m=>m.kind === 'error')).toMatchObject([{resourceNotice:true}]);
   expect(calls).toHaveLength(2);
 });
+
+import {verifyUpdate} from './update-receipt';
+
+test('Окно обновления: без verified тишина, после потери сигнала один обычный ход и отчёт',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update'}) as {ticket:string};
+  expect(()=>verifyUpdate(db,[ticket])).toThrow();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  expect(db.query('SELECT * FROM active_turns').values()).toHaveLength(0);
+  const restored=setup(db);
+  db.run('UPDATE update_wait SET restarted=1');
+  const now=Date.now()+3600000;
+  reconcileAssignments(restored.sessions,now);
+  expect(restored.calls).toHaveLength(0);
+  expect(()=>verifyUpdate(db,[crypto.randomUUID()])).toThrow();
+  verifyUpdate(db,[ticket]);
+  verifyUpdate(db,[ticket]);
+  db.run("CREATE TRIGGER unavailable BEFORE INSERT ON pending_messages BEGIN SELECT RAISE(ABORT,'disk'); END");
+  reconcileAssignments(restored.sessions,now);
+  db.run('DROP TRIGGER unavailable');
+  expect(db.query('SELECT verified FROM update_wait').values()).toEqual([[1]]);
+  reconcileAssignments(restored.sessions,now+61000);
+  reconcileAssignments(restored.sessions,now+61000);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const call=restored.calls[0];
+  expect(call.options.assignmentCheck).toBe(false);
+  expect(call.text).toContain('№'+step);
+  expect(call.text).not.toContain('Проведи выпуск А');
+  call.start();
+  call.answer('Проверил следующую задачу');
+  await tick();
+  expect(restored.calls[1]?.text).toContain('Проверил следующую задачу');
+  expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
+  restored.calls[1].start();
+  restored.calls[1].answer('NO_REPLY');
+  await tick();
+});
+
+for (const action of ['Приостановить','Отменить','stop']) test('После verified действует '+action,async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update'}) as {ticket:string};
+  calls[0].answer('NO_REPLY');
+  await tick();
+  db.run('UPDATE update_wait SET restarted=1');
+  verifyUpdate(db,[ticket]);
+  if (action==='stop') worker.stop();
+  else assignmentDecision(db,action+' поручение №'+step);
+  reconcileAssignments(setup(db).sessions,Date.now()+3600000);
+  expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
+  expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toHaveLength(0);
+});
