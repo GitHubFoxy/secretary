@@ -705,6 +705,7 @@ test('Node выбирается по имени только при создан
   expect(calls).toHaveLength(1);
   expect((await callTool(1, 'list')).data.sessions).toMatchObject([{ id: spec, node_id: 'n1' }]);
   expect((await callTool(1, 'send', { ...task, id: spec, node: 'Linux' })).isError).toBe(true);
+  expect((await callTool(spec,'list')).data.resources).toBeUndefined();
   const tools = (await rpc(spec, 'tools/list')).body.result.tools;
   expect(tools.map((t: any) => t.name)).toEqual(['list', 'send', 'read', 'stop']);
   for (const name of ['request_secret', 'sudo_run', 'send_file', 'apps', 'publish_html', 'schedule_list', 'recall', 'skill_propose', 'hide']) {
@@ -3226,4 +3227,26 @@ test('LiveKit Native с Sessions: аудио, один вызов, соглас�
     expect(events.some(e=>e.kind==='secretaryAudio')).toBe(false);
     expect(calls).toHaveLength(1);
   } finally {rt.close(owner);voice.close(owner);}
+});
+
+for (const code of ['EMFILE','ENOMEM']) test('Host list показывает ресурсы, Worker передаёт '+code+' родителю без повтора', async () => {
+  const env = setup();
+  servers.push(env.server);
+  const {callTool,calls,sessions} = env;
+  expect((await callTool(1,'list')).data.resources.scope).toBe('host');
+  const spec = (await callTool(1,'send',{name:'Build',folder:'/tmp',message:'Сборка'})).data.id;
+  calls[0].start();
+  calls[0].end(false);
+  await Bun.sleep(10);
+  const worker = (await callTool(spec,'send',{name:'Compile',message:'Скомпилируй'})).data.id;
+  if (code === 'ENOMEM') calls[1].start();
+  calls[1].fail(Object.assign(new Error('private path'),{code}));
+  await Bun.sleep(20);
+  expect(sessions.get(worker).queue.select('retry').items).toHaveLength(0);
+  expect(calls[2].text).toContain(code);
+  expect(calls[2].text).not.toContain('private path');
+  calls[2].start();
+  calls[2].answer('Компиляция остановлена: '+code);
+  await Bun.sleep(20);
+  expect(calls[3].text).toContain('Компиляция остановлена: '+code);
 });

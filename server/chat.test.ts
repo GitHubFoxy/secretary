@@ -271,3 +271,10 @@ test('история отличает скрытое продолжение от
   expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
   db.close();
 });
+
+test('ресурсная ошибка Worker не предлагает повтор и не раскрывает произвольный текст', () => {
+  const hint = (code:string) => chatMessage({type:'error',message:'WORKER_RESOURCE_'+code});
+  expect(hint('ENOMEM')).toMatchObject({kind:'error',text:'Worker остановлен: не удалось выделить память (ENOMEM). Автоматического повтора не будет.'});
+  expect(hint('MEMORY_RESERVE')).toMatchObject({kind:'error',text:expect.stringContaining('128 МиБ')});
+  expect(JSON.stringify(hint('ENOMEM private'))).not.toContain('private');
+});

@@ -1,3 +1,4 @@
+import { hostResources } from './resources';
 import { phases, updateAssignment } from './assignment-watch';
 import { ReportRoute } from './queue';
 import { jobTools } from './jobs';
@@ -159,7 +160,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ],
     [
       'list',
-      lead ? 'Твои исполнители и принятые требования фичи с уточнениями.' : remote ? 'Показать своих Workers на этой Node.' : `Показать список ${targetGen} (id, имя, папка, harness, модель, статус, node_id), машины nodes и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
+      lead ? 'Твои исполнители и принятые требования фичи с уточнениями.' : remote ? 'Показать своих Workers на этой Node.' : `Показать список ${targetGen} (id, имя, папка, harness, модель, статус, node_id), машины nodes, ресурсы текущего Host (resources) и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
       { hidden: { type: 'boolean', description: 'Показать только скрытые владельцем' } },
       [],
       async ({ sessions, callerId, allowed, availableModels }: ToolContext, args: any) => {
@@ -179,7 +180,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             ({ id, name, folder, harness, model, reasoning, status, node_id: nodeId }));
           return { sessions: children, nodes: nodes.filter(n => n.id === nodeId), models: {} };
         }
-        return { sessions: all, nodes, models: await availableModels() };
+        return { sessions: all, nodes, models: await availableModels(), resources: hostResources(sessions.get(callerId).info.folder) };
       },
     ],
     ['change_model', 'Сменить настройки своего исполнителя на Host без отправки сообщения. Занятому — после хода. Для повтора используйте тот же UUID. current и next — настройки, observed — последнее подтверждение адаптера или null.',

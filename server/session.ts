@@ -1,3 +1,4 @@
+import { capacity, resourceFailure, workerGuard, workerFailureText, WorkerPressure } from './resources';
 import {OwnerReplyOutbox} from './owner-reply-outbox';
 import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
@@ -1172,6 +1173,7 @@ export class Session {
     const localReply=this.id===SECRETARY_ID && items.length===1 ? items[0].speechTarget?.localReply : undefined;
     if (speechTarget && !localReply) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
+    const localWorker = this.row.node_id === null && !!this.row.parent_id && !isSpecialist(this.row) && !this.row.orphaned_worker;
     let terminalFailure = false;
     let awaitingCodexEnd = false;
     const clientMessageIds = items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []);
@@ -1413,6 +1415,10 @@ export class Session {
         },
       };
       try {
+        if (localWorker && !compact) {
+          const reason = workerGuard(capacity());
+          if (reason) throw new WorkerPressure(reason);
+        }
         // Never run a removed Worker inside an empty directory or the parent checkout.
         if (this.row.branch && this.row.node_id === null &&
             !lstatSync(join(this.row.folder, '.git'), {throwIfNoEntry:false})?.isFile())
@@ -1479,15 +1485,18 @@ export class Session {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.returnPrimary && !turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (selection) this.switches?.defer(selection.route,error);
-        launchError = error;
+        const resource = localWorker && !compact && resourceFailure(error);
+        launchError = resource ? {blocked:true} : error;
         if (!compact) failure = error instanceof Error ? error.message : String(error);
         const privateInput = memoryEvents.privateInput || !!turn.pilot;
         const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery),
           ...(turn.pilot && {summaryPilot:true}),
-          message: privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
+          message: resource ? 'WORKER_RESOURCE_'+resource : privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
         if (!compact) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
         if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
-          turn.errorReport = `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;
+          turn.errorReport = resource
+            ? `${workerFailureText(resource)} Передай Secretary этап и причину сбоя.`
+            : `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;
         if (turn.delivery === 'accepted') {
           this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));
         } else this.emit(event);

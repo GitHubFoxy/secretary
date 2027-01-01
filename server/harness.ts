@@ -84,7 +84,7 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
       cwd, detached: process.platform === 'darwin', env: {...safeEnv(env), USER_TODO_ACCESS:todoKey}, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
     });
   } catch (error) {
-    if (error instanceof Error && /posix_spawn|enoent|executable not found/i.test(error.message)) throw new Error(`SPAWN_FAILED: ${error.message}`);
+    if (error instanceof Error && /posix_spawn|enoent|executable not found/i.test(error.message)) throw new Error(`SPAWN_FAILED: ${error.message}`, {cause:error});
     throw error;
   }
   // The journal keeps the whole stderr; the owner sees its end when the harness dies.

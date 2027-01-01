@@ -1,3 +1,4 @@
+import { workerFailureText } from './resources';
 import { cancelledPhotoRetry } from './message-receipt';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
@@ -154,6 +155,9 @@ export function usageLimitText(resetsAt?: number) {
 export function friendlyErrorMessage(raw: unknown): string {
   const text = raw instanceof Error ? raw.message : String(raw ?? '');
   const clean = text.replace(/^(Error|SQLiteError)\s*:\s*/i, '').trim();
+  const resource = clean.match(/^WORKER_RESOURCE_([A-Z_]+)$/)?.[1];
+  const failure = resource && workerFailureText(resource);
+  if (failure) return failure;
   const lower = clean.toLowerCase();
   if (!clean) return 'Неожиданная ошибка — попробуйте повторить. Если повторяется, загляните в журнал службы на Host.';
   // Already actionable: keep author's hint, just drop the leading "Error:".
