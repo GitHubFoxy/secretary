@@ -26,7 +26,7 @@ async function collect(stream: ReadableStream<Uint8Array>, handshake?:{nonce:str
 }
 
 export function productionParent() {
-  if (process.env.SYSTEMD_EXEC_PID !== String(process.pid) || !readFileSync('/proc/self/cgroup','utf8').trim().endsWith('/secretary.service'))
+  if (process.env.SYSTEMD_EXEC_PID !== String(process.pid) || !/\/secretary\.service(?:\/control)?$/.test(readFileSync('/proc/self/cgroup','utf8').trim()))
     throw Error('resource_isolation_unavailable');
   return 'secretary.service';
 }
