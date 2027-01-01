@@ -4,7 +4,11 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 async function check(page) {
-  const history = Array.from({length:24}, (_, i) => ({kind:'agent', cursor:i+1, text:'История ' + i}));
+  let releaseOlder;
+  const older = new Promise(resolve => releaseOlder = resolve);
+  let requested;
+  const requestOlder = new Promise(resolve => requested = resolve);
+  const history = Array.from({length:40}, (_, i) => ({kind:'agent', cursor:i+11, text:'История ' + i}));
   let socket, sent;
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
@@ -13,15 +17,22 @@ async function check(page) {
   });
   await page.routeWebSocket('**/ws', ws => {
     socket = ws;
-    ws.onMessage(data => {
+    ws.onMessage(async data => {
       const c = JSON.parse(data);
       if (c.type === 'send') sent = c;
-      ws.send(JSON.stringify({type:'reply', requestId:c.requestId, messages:history, queue:[], text:'', hasMore:false}));
+      if (c.type === 'read' && c.before) {
+        requested();
+        await older;
+        const messages = Array.from({length:10}, (_,i)=>({kind:'agent',cursor:i+1,text:'Старое '+i}));
+        ws.send(JSON.stringify({type:'reply',requestId:c.requestId,messages,queue:[],hasMore:false}));
+        return;
+      }
+      ws.send(JSON.stringify({type:'reply', requestId:c.requestId, messages:history, queue:[], text:'', hasMore:true}));
     });
     ws.send(JSON.stringify({type:'hello', optimisticMessages:1}));
     ws.send(JSON.stringify({type:'sessions', sessions:[{id:1, secretary:true, name:'Secretary', status:'idle', harness:'codex'}]}));
   });
-  let cursor = history.length;
+  let cursor = history.at(-1).cursor;
   const append = message => socket.send(JSON.stringify({type:'message', sessionId:1, message:{...message, cursor:++cursor}}));
   await page.goto('http://localhost/');
   const list = page.locator('[aria-live="polite"].overflow-y-auto');
@@ -50,6 +61,50 @@ async function check(page) {
   await page.getByText(/Продолжение/).waitFor();
   await settle();
   assert.ok(Math.abs(await gap('Первый вопрос') - 12) <= 1);
+
+  const visit = async section => {
+    await page.getByRole('button', {name:'Список сессий'}).click();
+    await section.click();
+    await page.getByRole('button', {name:'Назад', exact:true}).click();
+    await list.waitFor();
+    await settle();
+  };
+  const profile = page.locator('button[title="Настройки"]');
+  const apps = page.getByText('Приложения', {exact:true});
+  for (const section of [profile, apps]) {
+    await send('Перед переходом ' + (section === profile ? 'в профиль' : 'в приложения'));
+    append({kind:'user',text:sent.text,clientMessageId:sent.clientMessageId});
+    append({kind:'agent',text:'Длинный ответ '.repeat(400)});
+    await settle();
+    await list.evaluate(s => {
+      s.dispatchEvent(new WheelEvent('wheel', {deltaY:500, bubbles:true}));
+      s.scrollTop = s.scrollHeight;
+    });
+    await settle();
+    await visit(section);
+    assert.ok(await list.evaluate(s => s.scrollTop > 0 && s.scrollHeight - s.clientHeight - s.scrollTop <= 1));
+  }
+  await list.evaluate(s => {
+    s.dispatchEvent(new WheelEvent('wheel', {deltaY:-300, bubbles:true}));
+    s.scrollTop -= 300;
+  });
+  await settle();
+  const reading = await list.evaluate(s => s.scrollTop);
+  await visit(profile);
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - reading) <= 1);
+
+  await list.evaluate(s => {
+    s.dispatchEvent(new WheelEvent('wheel', {deltaY:-500, bubbles:true}));
+    s.scrollTop = 100;
+  });
+  await requestOlder;
+  const first = page.getByText('История 3', {exact:true});
+  const y = (await first.boundingBox()).y;
+  await visit(page.getByText('Загрузки', {exact:true}));
+  releaseOlder();
+  await page.getByText('Старое 0', {exact:true}).waitFor();
+  await settle();
+  assert.ok(Math.abs((await first.boundingBox()).y - y) <= 1);
 
   await page.emulateMedia({reducedMotion:'no-preference'});
   await list.evaluate(s => {
