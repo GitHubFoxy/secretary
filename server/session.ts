@@ -898,6 +898,13 @@ export class Session {
     this.startOrInterrupt(false);
   }
 
+  enqueueCheck(text:string,parent:number,commit:(id:number)=>void,route:ReportRoute) {
+    this.requireAccess();
+    if(this.turn || this.stopped || this.deleted || this.queue.length) throw Error('Сессия занята');
+    this.queue.add(text,[],false,false,undefined,[],{system:true,route,origin:{kind:'resume',parent},commit});
+    this.startOrInterrupt(false);
+  }
+
   recoverInterrupted(hadHarnessSession: boolean) {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
