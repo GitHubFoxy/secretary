@@ -64,6 +64,7 @@ type ActiveTurn = {
   ownerFiles?: boolean;
   albums?: Map<string,string>;
   answered?: boolean;
+  interruptTarget: string;
   inbox: TurnInbox;
   items: Message[];
   startedAt: number;
@@ -990,7 +991,11 @@ export class Session {
     turn.dispatchDeadline.unref();
   }
 
-  interrupt(requestId?: string) {
+  get interruptTarget() { return this.turn?.interruptTarget; }
+
+  interrupt(requestId?: string, expectedTurn?: string) {
+    // Match before touching receipts, speech, checkpoints or the next launch.
+    if (expectedTurn !== undefined && expectedTurn !== this.interruptTarget) return false;
     if (requestId && this.db.query('SELECT 1 FROM interrupt_receipts WHERE session_id=? AND request_id=?').get(this.id,requestId)) return false;
     const remember = () => {
       if (requestId) this.db.run('INSERT INTO interrupt_receipts VALUES (?,?)',[this.id,requestId]);
@@ -1188,7 +1193,11 @@ export class Session {
   runningSince?: number;
 
   private setStatus(status: Status, launchFailed = false, afterCommit?: (() => void)[]) {
-    if (this.info.status === status) return;
+    if (this.info.status === status) {
+      // An urgent handoff can replace a turn without an intermediate idle status.
+      if (status === 'running') this.publish({type:'turn_changed'});
+      return;
+    }
     const event = {
       type: 'status', status,
       ...(status === 'interrupted' && { launchFailed }),
@@ -1347,7 +1356,7 @@ export class Session {
       ? this.db.query<{thread:string|null},[number,number]>('SELECT thread FROM chat_threads WHERE session_id=? AND personal=?')
           .get(this.id,Number(personal))?.thread ?? null
       : target.harness_session_id;
-    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const turn: ActiveTurn = this.turn = { interruptTarget:crypto.randomUUID(), startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     // Queue recovery and restart cannot recreate the socket capability.
     if (items.length === 1 && items[0].stopReply) {
       turn.userInterrupt = {keepInput:true};
@@ -1355,7 +1364,7 @@ export class Session {
     }
     const acceptAndroid = this.androidDiscovery && !claim.recovering && !substitute ? grant : undefined;
     const frames = !!acceptAndroid?.frames;
-    const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
+    const close = () => { turn.inbox.seal(); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
     this.queue.begin(items);
@@ -1583,7 +1592,7 @@ export class Session {
           const codexEnd = event.method === 'turn/completed';
           const terminal = turn.limit || codexEnd || ['result','opencode_result','agy_result'].includes(event.type) ||
             (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer');
-          if (terminal) turn.inbox.bind(null);
+          if (terminal) turn.inbox.seal();
           if (codexEnd) codexFinal = false;
           const answer = classifyAnswer(event);
           const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()) || repeatedIntro(turn, answer.text));
