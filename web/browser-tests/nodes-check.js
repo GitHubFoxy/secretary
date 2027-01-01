@@ -20,7 +20,7 @@ for (const mobile of [false, true]) {
     page.on('pageerror', e => errors.push(e.stack));
     const machine = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], online:false, platform:'linux'};
     const sessions = [{id:1, secretary:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}];
-    let emit;
+    let emit, disconnect;
     await page.route('**/*', route => {
       const {pathname} = new URL(route.request().url());
       if (pathname === '/' || pathname.startsWith('/assets/')) return route.fulfill({path:join(dist, pathname === '/' ? 'index.html' : pathname)});
@@ -29,6 +29,7 @@ for (const mobile of [false, true]) {
       return route.fulfill({json});
     });
     await page.routeWebSocket('**/ws', ws => {
+      disconnect = () => ws.close();
       emit = event => ws.send(JSON.stringify(event));
       ws.onMessage(data => {
         const cmd = JSON.parse(data);
@@ -136,6 +137,9 @@ for (const mobile of [false, true]) {
     await activate(page.getByText('Отозванные подключения · 1'));
     await page.getByText('Laptop · Доступ отозван').waitFor();
     assert.equal(await button('Отозвать').count(),0);
+    await page.getByText('test-secret').waitFor();
+    await disconnect();
+    await page.getByText('test-secret').waitFor({state:'hidden'});
     assert.deepEqual(errors, []);
   });
 }

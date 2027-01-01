@@ -9,6 +9,7 @@
 
   $effect(() => {
     if (!pairing) return;
+    if (!connected) { pairing = null; return; }
     if (nodes.some(node => node.name === name.trim())) {
       pairing = null;
       name = '';
@@ -40,7 +41,7 @@
     {#if phone?.apk}
       <button onclick={openPhone} class="rounded-xl border border-neutral-800 bg-neutral-900 p-4 text-left">
         <strong>Этот телефон · Android</strong>
-        <span class="mt-1 block text-xs text-neutral-300">{phone.pending ? 'Ожидает подтверждения' : phone.active ? 'Управление активно' : 'Управление приложениями'} · Настроить</span>
+        <span class="mt-1 block text-xs text-neutral-300">{!connected ? 'Статус неизвестен' : phone.pending ? 'Ожидает подтверждения' : phone.active ? 'Управление активно' : 'Управление приложениями'} · Настроить</span>
       </button>
     {/if}
     <div>
@@ -75,7 +76,7 @@
     {/if}
     {#if !origin}
       <p>Откройте Secretary по защищённому адресу Host (https://). Затем в списке сессий нажмите «Подключить машину».</p>
-    {:else if pairing}
+    {:else if connected && pairing}
       <div class="flex flex-col gap-3 rounded-xl bg-neutral-900 p-4">
         <p>На машине «{name.trim()}» с Bun откройте копию репозитория и выполните</p>
         <code class="select-all break-all">bun server/node-agent.ts pair {origin}</code>
