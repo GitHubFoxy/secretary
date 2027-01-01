@@ -15,7 +15,7 @@ import { Sessions } from './sessions';
 
 type Call = { fail(error: Error): void; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], cameraFrame?: (owner:(message:object)=>void)=>Promise<string>, database = ':memory:') {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], cameraFrame?: (owner:(message:object)=>void)=>Promise<string>, database = ':memory:', listModels?: NonNullable<Parameters<typeof serveMcp>[1]>['listModels']) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
     fail: reject,
@@ -42,10 +42,10 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     root,
     previewBase,
     onAppsChanged,
-    listModels: async harness => {
+    listModels: listModels ?? (async harness => {
       if (harness === 'codex') throw new Error('codex not installed');
       return [{ id: 'opus', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }];
-    },
+    }),
   });
   const rpc = async (callerId: number, method: string, params: unknown = {}) => {
     const res = await fetch(`${server.url}mcp/${callerId}`, {
@@ -2617,6 +2617,97 @@ test('#234 подтверждённая диктовка в основной ч�
   expect(calls).toHaveLength(0);
   expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
 });
+test('параллельные list возвращают сессии и готовые модели, пока один каталог недоступен', async () => {
+  const catalog = Promise.withResolvers<never[]>();
+  const { server, sessions, callTool } = setup(undefined, undefined, undefined, undefined, [], undefined, ':memory:', async harness =>
+    harness === 'codex' ? catalog.promise : [{ id: harness, supportedReasoningEfforts: [] }]);
+  servers.push(server);
+  const target = await sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null});
+  try {
+    const results = await Promise.all(Array.from({length:8}, () => callTool(1,'list')));
+    for (const {data} of results) {
+      expect(data.sessions.map((s:any) => s.id)).toEqual([target.id]);
+      expect(data.models.claude).toEqual([{id:'claude', reasoning:[]}]);
+      expect(data.models.codex).toBeUndefined();
+    }
+  } finally {
+    catalog.resolve([]);
+  }
+  expect((await callTool(1,'list')).data.models.codex).toEqual([]);
+});
+
+test('Secretary передаёт продолжение в активный ход, независимые поручения ждут', async () => {
+  const {server,calls,callTool,rpc} = setup();
+  servers.push(server);
+  const tools = (await rpc(1,'tools/list')).body.result.tools;
+  const send = tools.find((tool:any) => tool.name === 'send');
+  expect(send.description).toContain('steer');
+  expect(send.description).toContain('follow_up');
+  const {id} = (await callTool(1,'send',creationRequest())).data;
+  calls[0].start();
+  const live:string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    live.push(text);
+    return 'accepted';
+  });
+  const args = {id, message:'уточнение', clientMessageId:crypto.randomUUID()};
+  const first = await callTool(1,'send',args);
+  await flush();
+  expect(live).toEqual(['уточнение']);
+  expect((await callTool(1,'send',args)).data.queueId).toBe(first.data.queueId);
+  expect((await callTool(1,'send',{id,message:'отдельно',mode:'follow_up'})).data.delivery).toBe('queued');
+  expect((await callTool(1,'send',{id,message:'после',immediate:false})).data.status).toBe('queued');
+  await flush();
+  expect(live).toEqual(['уточнение']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+});
+
+test('read, raw и recall поручения не раскрывают личные реплики Specialist',async()=>{
+  const {sessions,calls,callTool,server}=setup();
+  servers.push(server);
+  const s=await sessions.create({folder:'/tmp',parentId:1,harness:'claude',model:'test',reasoning:null});
+  s.emit({type:'user',message:{role:'user',content:'PRIVATELEGACY'}});
+  s.send('PRIVATEINPUT',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  s.showFiles([], 'PRIVATEFILE');
+  calls[0].answer('PRIVATEANSWER');
+  await flush();
+  sessions.sendToSpecialist(s.id,'TASKMARKER',{delegated:true});
+  calls[1].start();
+  for(const raw of [false,true]) {
+    const read=await callTool(1,'read',{id:s.id,raw,limit:30});
+    expect(JSON.stringify(read.data)).toContain('TASKMARKER');
+    expect(JSON.stringify(read.data)).not.toContain('PRIVATE');
+  }
+  expect((await callTool(s.id,'recall',{query:'PRIVATELEGACY'})).data).toEqual([]);
+  expect((await callTool(s.id,'recall',{query:'PRIVATEINPUT'})).data).toEqual([]);
+  expect((await callTool(s.id,'recall',{query:'PRIVATEANSWER'})).data).toEqual([]);
+  expect(JSON.stringify((await callTool(s.id,'recall',{query:'TASKMARKER'})).data)).toContain('TASKMARKER');
+});
+
+test('preview_html скрывает личный документ в поручении той же Session',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'html-scope-'));
+  try {
+    const {sessions,calls,server}=setup(root);
+    servers.push(server);
+    const s=await sessions.create({folder:root,parentId:1,harness:'claude',model:'test',reasoning:null});
+    const path=join(root,'source.html');
+    await writeFile(path,'<p>PRIVATE</p>');
+    s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    calls[0].start();
+    const {id}=s.previewHtml(root,{action:'create',title:'Private'},path) as {id:string};
+    expect(s.previewHtml(root,{action:'list'})).toHaveLength(1);
+    calls[0].answer('done');
+    await flush();
+    sessions.sendToSpecialist(s.id,'TASK',{delegated:true});
+    calls[1].start();
+    expect(s.previewHtml(root,{action:'list'})).toEqual([]);
+    expect(()=>s.previewHtml(root,{action:'checkout',id})).toThrow('Документ не найден');
+    expect(()=>s.previewHtml(root,{action:'update',id,baseVersion:1},path)).toThrow('Документ не найден');
+  } finally {await rm(root,{recursive:true,force:true});}
+});
+
 
 for (const [protocol,target] of [[2,'rostics_demo'],[3,'ru.kfc.kfc_delivery']] as const) {
 test('Android v' + protocol + ' доступен только в принятом текстовом ходе владельца и не переносится в следующий', async () => {
@@ -3015,6 +3106,35 @@ test('Android v3: ожидание выбора модели отзывает р
   expect((await callTool(1,'android_action',{action:'capabilities'})).data.available).toBe(false);
   calls[0].answer('Отказ');
   await flush();
+});
+
+for (const protocol of [3,4] as const) test('Android v'+protocol+': диктовка отзывает согласие до ACK steer',async()=>{
+  const {sessions,android,calls,server,db,callTool}=setup();
+  servers.push(server);
+  const {LiveChat}=await import('./live-chat');
+  const main=sessions.get(1);
+  const events:object[]=[];
+  const phone=(event:object)=>events.push(event);
+  const {registration}=android.register(phone,protocol===4?[]:['ru.kfc.kfc_delivery'],protocol,protocol===4)!;
+  main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+    {peer:phone,androidRegistration:registration,steer:true});
+  calls[0].start();
+  const available=async()=> (await callTool(1,'android_action',{action:'capabilities'})).data.available;
+  expect(await available()).toBe(true);
+  const ack=Promise.withResolvers<'accepted'>();
+  const received:string[]=[];
+  calls[0].options.onSteer!(async(text,dispatch)=>{dispatch();received.push(text);return ack.promise;});
+  try {
+    new LiveChat(sessions,db).send('Уточнение','test-dictation',1);
+    expect(events).toEqual([{type:'android_revoke',registration}]);
+    expect(await available()).toBe(false);
+    expect(received).toEqual(['Уточнение']);
+  } finally {
+    ack.resolve('accepted');
+    await flush();
+    calls[0].answer('Готово');
+    await flush();
+  }
 });
 
 test('Android кадры — HTTP MCP возвращает только разрешённый JPEG и одноразовую прокрутку', async () => {

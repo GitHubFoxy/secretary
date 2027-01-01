@@ -41,7 +41,7 @@ export function openAuth(folder: string) {
   }
   function identity(request: Request) {
     const token = request.headers.get('cookie')?.match(/(?:^|;\s*)secretary=([a-f0-9]{64})(?:;|$)/)?.[1];
-    return token && db.query('SELECT 1 FROM devices WHERE token = ?').get(hash(token)) ? hash(token) : null;
+    return token && active(hash(token)) ? hash(token) : null;
   }
   function pairedDevice(request: Request) {
     const token = request.headers.get('cookie')?.match(/(?:^|;\s*)secretary=([a-f0-9]{64})(?:;|$)/)?.[1];
@@ -49,7 +49,9 @@ export function openAuth(folder: string) {
     const row=db.query('SELECT rowid AS id FROM devices WHERE token = ?').get(hash(token)) as {id:number}|null;
     return row ? 'device-'+row.id : undefined;
   }
-  return {identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
+  function uploadScope(identity:string) { return hash('upload:' + identity); }
+  function active(identity:string) { return !!db.query('SELECT 1 FROM devices WHERE token = ?').get(identity); }
+  return {uploadScope, active, identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
 }
 
 let defaultAuth: ReturnType<typeof openAuth> | undefined;

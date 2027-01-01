@@ -162,9 +162,10 @@
                 {@render attachment(image)}
               {:else if image.video}
                 {@const src = image.original ? fileUrl(image.original) : videoFile ? fileUrl(videoFile) : image.url}
-                <span class="relative my-2 block w-fit">
+                {@const poster = image.data ? `data:${image.type};base64,${image.data}` : ''}
+                <span class="relative my-2 block w-fit max-w-full">
                   {#if src}
-                    <MediaPlayer {src} video file={image.original || videoFile} />
+                    <MediaPlayer {src} video {poster} file={image.original || videoFile} />
                   {:else}
                     <img class="max-h-80 max-w-full rounded-lg" src={'data:' + image.type + ';base64,' + image.data} alt="Кадр видео" />
                     <span class="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
@@ -193,25 +194,26 @@
         </div>
       {/if}
       {#if !m.report && (m.kind === 'user' || m.acknowledged)}
-        <Receipt onmemory={remember} message={m} />
-      {/if}
-      {#if m.deliveryLabel}
-        <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
-      {/if}
-      {#if m.kind === 'preparing' && (!m.cleanLocal || m.error)}
-        <span role="status" class="max-w-[90%] break-all text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{#if connected && !m.error && !m.dispatching && !m.acknowledged && m.uploadedCount != null}
-            <progress class="mr-2 w-20 accent-violet-400" max={m.images.length} value={m.uploadedCount || undefined}></progress>
-            Загружено {m.uploadedCount} из {m.images.length}
-          {:else}{deliveryCaption(m, connected)}{/if}</span>
+        <div class="flex flex-wrap items-center justify-end gap-1 text-xs text-neutral-400">
+          {#if m.deliveryLabel}<span role="status">{m.deliveryLabel}</span>{/if}
+          <Receipt onmemory={remember} message={m} />
+        </div>
+      {:else if m.kind === 'preparing'}
+        <div class="flex max-w-[90%] items-center gap-1 text-right text-xs text-neutral-400">
+          {#if !m.cleanLocal || m.error}<span role="status" class="break-words [overflow-wrap:anywhere]" class:text-red-400={m.error}>{deliveryCaption(m, connected)}</span>{/if}
+          {#if m.cancellable}
+            <details>
+              <summary aria-label="Действия с сообщением" class="cursor-pointer list-none px-2 py-1">•••</summary>
+              <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
+            </details>
+          {/if}
+        </div>
       {/if}
       {#if m.kind === 'cancelled'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отправка отменена'}</span>{/if}
       {#if m.kind === 'cancelled' && m.canRetryPhoto && m.retryPhotoId && m.clientMessageId && !m.report && !voice}
         <RetryPhoto {sessionId} message={m} {connected} />
       {/if}
-      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
-      {#if m.kind === 'preparing' && m.cancellable}
-        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
-      {/if}
+      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">{m.agentReceived ? 'Исполнитель подтвердил приём' : m.hostReceived ? 'Host принял · приём исполнителем не подтверждён' : 'Доставка не подтверждена'}</span>{/if}
       {#if m.kind === 'preparing' && m.error}
         <div class="flex flex-wrap justify-end gap-1">
           {#if m.canRetry}<button class="btn-ghost min-h-10 text-sm text-violet-300" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>{/if}

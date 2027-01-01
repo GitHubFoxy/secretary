@@ -18,7 +18,7 @@
   let content = $state();
   let pinned = $state(true);
   let loading = false;
-  let replyAnchor;
+  let replyAnchor, readingTop;
   let sentRow;
   let sendAnchor;
   const topGap = 12;
@@ -32,6 +32,7 @@
   }
   onDestroy(cancelFlight);
   function releaseAnchor() {
+    readingTop = undefined;
     replyAnchor = null;
     sendAnchor = null;
     cancelFlight();
@@ -182,9 +183,14 @@
   }
 
   function syncBottom() {
-    pinned = distance() <= 1;
+    // Closing the keyboard may clamp scrollTop to a shorter scroll range.
+    // Keep the intended position until it fits again or the reader moves.
+    if (readingTop != null && scroller.scrollHeight - scroller.clientHeight <= readingTop + 32) return;
+    pinned = distance() <= 32;
+    readingTop = pinned || sendAnchor || replyAnchor || flight ? undefined : scroller.scrollTop;
   }
 
+  let availableHeight;
   function layout() {
     if (!scroller || !content) return;
     if (scrollRequest && !sentRow?.isConnected) {
@@ -197,6 +203,9 @@
       : 0;
     content.style.marginBottom = Math.max(bottomInset + 24, reserve) + 'px';
     if (loading || flight) return;
+    const height = scroller.clientHeight - bottomInset;
+    if (readingTop != null && height < availableHeight) scroller.scrollTop = readingTop;
+    availableHeight = height;
     if (sendAnchor) {
       if (!sentRow) return;
       if (sendAnchor === 'waiting') {
