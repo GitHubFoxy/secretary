@@ -1,3 +1,4 @@
+import { workerIsolation } from './worker-group';
 import { hostResources } from './resources';
 import { phases, updateAssignment } from './assignment-watch';
 import { ReportRoute } from './queue';
@@ -180,7 +181,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             ({ id, name, folder, harness, model, reasoning, status, node_id: nodeId }));
           return { sessions: children, nodes: nodes.filter(n => n.id === nodeId), models: {} };
         }
-        return { sessions: all, nodes, models: await availableModels(), resources: hostResources(sessions.get(callerId).info.folder) };
+        const [models, resources] = await Promise.all([
+          availableModels(), hostResources(sessions.get(callerId).info.folder),
+        ]);
+        return { sessions: all, nodes, models, resources: {...resources,workers:workerIsolation()} };
       },
     ],
     ['change_model', 'Сменить настройки своего исполнителя на Host без отправки сообщения. Занятому — после хода. Для повтора используйте тот же UUID. current и next — настройки, observed — последнее подтверждение адаптера или null.',

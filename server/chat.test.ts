@@ -273,8 +273,8 @@ test('история отличает скрытое продолжение от
 });
 
 test('ресурсная ошибка Worker не предлагает повтор и не раскрывает произвольный текст', () => {
-  const hint = (code:string) => chatMessage({type:'error',message:'WORKER_RESOURCE_'+code});
-  expect(hint('ENOMEM')).toMatchObject({kind:'error',text:'Worker остановлен: не удалось выделить память (ENOMEM). Автоматического повтора не будет.'});
-  expect(hint('MEMORY_RESERVE')).toMatchObject({kind:'error',text:expect.stringContaining('128 МиБ')});
+  const hint = (code:string) => chatMessage({type:'error',message:'WORKER_RESOURCE_'+(code === 'MEMORY_RESERVE' ? 'START_' : 'RUN_')+code});
+  expect(hint('ENOMEM')).toMatchObject({kind:'error',text:'Работа Worker прервана: не удалось выделить память (ENOMEM). Автоматического повтора не будет.'});
+  expect(hint('MEMORY_RESERVE')).toMatchObject({kind:'error',text:expect.stringContaining('Worker не запущен: для запуска доступно менее 128 МиБ')});
   expect(JSON.stringify(hint('ENOMEM private'))).not.toContain('private');
 });

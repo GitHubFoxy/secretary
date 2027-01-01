@@ -1,4 +1,5 @@
-import { readFileSync, statfsSync } from 'node:fs';
+import { statfs } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { availableParallelism } from 'node:os';
 
@@ -37,22 +38,24 @@ export function capacity(file = read, parallelism = availableParallelism()) {
     stallPercent10s:{cpu:pressure('cpu'),memory:pressure('memory'),io:pressure('io')}};
 }
 
-export function hostResources(folder: string) {
+export async function hostResources(folder: string) {
   let diskAvailableBytes: number | null = null;
   try {
-    const fs = statfsSync(folder);
+    const fs = await statfs(folder);
     diskAvailableBytes = fs.bavail * fs.bsize;
   } catch { /* The workspace may not exist yet. */ }
   return {scope:'host',sampledAt:Date.now(),diskAvailableBytes,...capacity()};
 }
 
-export function workerGuard({availableBytes,tasksLeft}: ReturnType<typeof capacity>) {
+export function workerGuard({availableBytes,tasksLeft}: Pick<ReturnType<typeof capacity>, "availableBytes" | "tasksLeft">) {
   // Leave room for control turns. Unknown counters do not block dispatch.
   if (tasksLeft !== null && tasksLeft < 16) return 'TASK_RESERVE';
   if (availableBytes !== null && availableBytes < 128 * 1024 ** 2) return 'MEMORY_RESERVE';
 }
 
 const reasons = new Map([
+  ['ISOLATION','не удалось настроить ограничения cgroup'],
+  ['OOM','ядро завершило процесс в группе Worker из-за нехватки памяти'],
   ['TASK_RESERVE','для запуска осталось менее 16 мест для потоков'],
   ['MEMORY_RESERVE','для запуска доступно менее 128 МиБ памяти'],
   ['ENOMEM','не удалось выделить память'], ['ENOSPC','нет места для записи'],
@@ -65,11 +68,11 @@ export class WorkerPressure extends Error {}
 export function resourceFailure(error: unknown) {
   if (error instanceof WorkerPressure) return error.message;
   if (error instanceof Error && error.cause instanceof Error) error = error.cause;
-  const code = error instanceof Error && 'code' in error ? error.code : undefined;
-  if (typeof code === 'string' && reasons.has(code)) return code;
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  if (typeof code === 'string' && code.startsWith('E') && reasons.has(code)) return code;
 }
 
-export function workerFailureText(code: string) {
+export function workerFailureText(code: string, started = true) {
   const reason = reasons.get(code);
-  if (reason) return 'Worker остановлен: '+reason+(code.endsWith('_RESERVE') ? '' : ' ('+code+')')+'. Автоматического повтора не будет.';
+  if (reason) return (started ? 'Работа Worker прервана: ' : 'Worker не запущен: ')+reason+(code.startsWith('E') ? ' ('+code+')' : '')+'. Автоматического повтора не будет.';
 }

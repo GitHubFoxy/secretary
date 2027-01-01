@@ -3229,24 +3229,44 @@ test('LiveKit Native с Sessions: аудио, один вызов, соглас�
   } finally {rt.close(owner);voice.close(owner);}
 });
 
-for (const code of ['EMFILE','ENOMEM']) test('Host list показывает ресурсы, Worker передаёт '+code+' родителю без повтора', async () => {
-  const env = setup();
-  servers.push(env.server);
-  const {callTool,calls,sessions} = env;
-  expect((await callTool(1,'list')).data.resources.scope).toBe('host');
-  const spec = (await callTool(1,'send',{name:'Build',folder:'/tmp',message:'Сборка'})).data.id;
-  calls[0].start();
-  calls[0].end(false);
-  await Bun.sleep(10);
-  const worker = (await callTool(spec,'send',{name:'Compile',message:'Скомпилируй'})).data.id;
-  if (code === 'ENOMEM') calls[1].start();
-  calls[1].fail(Object.assign(new Error('private path'),{code}));
-  await Bun.sleep(20);
-  expect(sessions.get(worker).queue.select('retry').items).toHaveLength(0);
-  expect(calls[2].text).toContain(code);
-  expect(calls[2].text).not.toContain('private path');
-  calls[2].start();
-  calls[2].answer('Компиляция остановлена: '+code);
-  await Bun.sleep(20);
-  expect(calls[3].text).toContain('Компиляция остановлена: '+code);
-});
+for (const source of ['exception','adapter','codex','guard']) for (const accepted of [false,true]) {
+  if (source === 'guard' && accepted) continue;
+  test('Worker без повтора: '+source+', accepted='+accepted, async () => {
+    const env = setup();
+    servers.push(env.server);
+    const {callTool,calls,sessions} = env;
+    const resources = (await callTool(1,'list')).data.resources;
+    expect(resources.scope).toBe('host');
+    expect(resources.workers.mode).toBeDefined();
+    const spec = (await callTool(1,'send',{name:'Build',folder:'/tmp',message:'Сборка'})).data.id;
+    calls[0].start();
+    calls[0].end(false);
+    await flush();
+    const worker = (await callTool(spec,'send',{name:'Compile',message:'Скомпилируй'})).data.id;
+    if (accepted) calls[1].start();
+    const code = accepted ? 'ENOMEM' : 'EMFILE';
+    if (source === 'guard') {
+      const { WorkerPressure } = await import('./resources');
+      calls[1].fail(new WorkerPressure('MEMORY_RESERVE'));
+    } else if (source === 'codex') {
+      calls[1].options.onEvent({method:'turn/completed',params:{turn:{status:'failed',error:{code,message:'private path'}}}});
+      calls[1].end(false);
+    } else if (source === 'adapter') {
+      calls[1].options.onEvent({type:'result',is_error:true,error:{code},result:'private path'});
+      calls[1].end(false);
+    } else calls[1].fail(Object.assign(new Error('private path'),{code}));
+    await flush();
+    expect(sessions.get(worker).queue.select('retry').items).toHaveLength(0);
+    expect(calls).toHaveLength(3);
+    const errors = chatPage(env.db,worker).messages.filter(m=>m.kind === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].text).toContain('Автоматического повтора не будет');
+    expect(calls[2].text).toContain(source === 'guard' ? '128 МиБ' : code);
+    expect(calls[2].text).toContain(accepted ? 'Работа Worker прервана' : 'Worker не запущен');
+    expect(calls[2].text).not.toContain('private path');
+    calls[2].start();
+    calls[2].answer('Компиляция остановлена');
+    await flush();
+    expect(calls[3].text).toContain('Компиляция остановлена');
+  });
+}

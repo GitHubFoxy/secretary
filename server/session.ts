@@ -1,4 +1,4 @@
-import { capacity, resourceFailure, workerGuard, workerFailureText, WorkerPressure } from './resources';
+import { resourceFailure, workerFailureText } from './resources';
 import {OwnerReplyOutbox} from './owner-reply-outbox';
 import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
@@ -1174,6 +1174,7 @@ export class Session {
     if (speechTarget && !localReply) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
     const localWorker = this.row.node_id === null && !!this.row.parent_id && !isSpecialist(this.row) && !this.row.orphaned_worker;
+    let adapterFailure: Error | undefined;
     let terminalFailure = false;
     let awaitingCodexEnd = false;
     const clientMessageIds = items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []);
@@ -1388,6 +1389,18 @@ export class Session {
           if (internal && !answer.error) event = { ...event, internalAnswer: true };
           const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
           if (terminal && failed) terminalFailure = true;
+          if (localWorker && !compact && !turn.limit && !turn.userInterrupt &&
+              ((terminal && failed) || event.type === 'error' || (event.method === 'error' && !event.params?.willRetry))) {
+            const detail = event.params?.turn?.error ?? event.params?.error ?? event.error ?? event;
+            const code = resourceFailure(detail);
+            // Keep the original event in the journal. Only the normalized failure
+            // below should reach the chat and the parent.
+            if (code || (terminal && failed)) event = {...event,internalAnswer:true};
+            if (code || !adapterFailure) {
+              const message = detail?.message ?? event.result;
+              adapterFailure = Object.assign(new Error(typeof message === 'string' ? message : 'Ошибка адаптера Worker'),{code});
+            }
+          }
           if (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer') awaitingCodexEnd = true;
           if (codexEnd) awaitingCodexEnd = false;
           const final = failed || internal ? '' : answer?.final ?? turn.answer;
@@ -1415,10 +1428,6 @@ export class Session {
         },
       };
       try {
-        if (localWorker && !compact) {
-          const reason = workerGuard(capacity());
-          if (reason) throw new WorkerPressure(reason);
-        }
         // Never run a removed Worker inside an empty directory or the parent checkout.
         if (this.row.branch && this.row.node_id === null &&
             !lstatSync(join(this.row.folder, '.git'), {throwIfNoEntry:false})?.isFile())
@@ -1460,6 +1469,8 @@ export class Session {
           }
         }
       }
+      if (adapterFailure && (!completed || terminalFailure) && !turn.limit && !turn.interrupt.signal.aborted)
+        throw adapterFailure;
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
       if (completed && turn.reply && !turn.userInterrupt && !turn.stop.signal.aborted && !this.cancelled()) {
         const { cursor, receipt } = turn.reply;
@@ -1485,17 +1496,18 @@ export class Session {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.returnPrimary && !turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (selection) this.switches?.defer(selection.route,error);
-        const resource = localWorker && !compact && resourceFailure(error);
-        launchError = resource ? {blocked:true} : error;
+        const resource = localWorker && !compact && (resourceFailure(error) ?? resourceFailure(adapterFailure));
+        const started = turn.delivery !== 'waiting' || resource === 'OOM';
+        launchError = resource || adapterFailure ? {blocked:true} : error;
         if (!compact) failure = error instanceof Error ? error.message : String(error);
         const privateInput = memoryEvents.privateInput || !!turn.pilot;
         const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery),
           ...(turn.pilot && {summaryPilot:true}),
-          message: resource ? 'WORKER_RESOURCE_'+resource : privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
-        if (!compact) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
+          message: resource ? 'WORKER_RESOURCE_'+(started ? 'RUN_' : 'START_')+resource : privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
+        if (!compact && !resource) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
         if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
           turn.errorReport = resource
-            ? `${workerFailureText(resource)} Передай Secretary этап и причину сбоя.`
+            ? `${workerFailureText(resource,started)} Передай Secretary этап и причину сбоя.`
             : `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;
         if (turn.delivery === 'accepted') {
           this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));

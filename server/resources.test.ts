@@ -24,5 +24,6 @@ test('cgroup v2: общее ограничение родителя и заня�
 
 test('текст ошибки и код выхода не доказывают ресурсный сбой', () => {
   expect(resourceFailure(new Error('exit 137: ENOMEM'))).toBeUndefined();
+  expect(resourceFailure({code:'OOM'})).toBeUndefined();
   expect(resourceFailure(Object.assign(new Error(),{code:'EAGAIN'}))).toBeUndefined();
 });
