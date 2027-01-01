@@ -1,3 +1,4 @@
+import { isResourceCode } from './worker-notice.js';
 import { statfs } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -53,26 +54,11 @@ export function workerGuard({availableBytes,tasksLeft}: Pick<ReturnType<typeof c
   if (availableBytes !== null && availableBytes < 128 * 1024 ** 2) return 'MEMORY_RESERVE';
 }
 
-const reasons = new Map([
-  ['ISOLATION','не удалось настроить ограничения cgroup'],
-  ['OOM','ядро завершило процесс в группе Worker из-за нехватки памяти'],
-  ['TASK_RESERVE','для запуска осталось менее 16 мест для потоков'],
-  ['MEMORY_RESERVE','для запуска доступно менее 128 МиБ памяти'],
-  ['ENOMEM','не удалось выделить память'], ['ENOSPC','нет места для записи'],
-  ['EDQUOT','исчерпана дисковая квота'], ['EMFILE','исчерпан лимит открытых файлов процесса'],
-  ['ENFILE','исчерпан системный лимит открытых файлов'],
-]);
-
 export class WorkerPressure extends Error {}
 
 export function resourceFailure(error: unknown) {
   if (error instanceof WorkerPressure) return error.message;
   if (error instanceof Error && error.cause instanceof Error) error = error.cause;
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  if (typeof code === 'string' && code.startsWith('E') && reasons.has(code)) return code;
-}
-
-export function workerFailureText(code: string, started = true) {
-  const reason = reasons.get(code);
-  if (reason) return (started ? 'Работа Worker прервана: ' : 'Worker не запущен: ')+reason+(code.startsWith('E') ? ' ('+code+')' : '')+'. Автоматического повтора не будет.';
+  if (typeof code === 'string' && code.startsWith('E') && isResourceCode(code)) return code;
 }

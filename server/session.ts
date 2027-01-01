@@ -1,4 +1,5 @@
-import { resourceFailure, workerFailureText } from './resources';
+import { resourceFailure } from './resources';
+import { workerReport } from './worker-notice.js';
 import {OwnerReplyOutbox} from './owner-reply-outbox';
 import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
@@ -1507,7 +1508,7 @@ export class Session {
         if (!compact && !resource) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
         if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
           turn.errorReport = resource
-            ? `${workerFailureText(resource,started)} Передай Secretary этап и причину сбоя.`
+            ? workerReport(resource,started)
             : `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;
         if (turn.delivery === 'accepted') {
           this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));
