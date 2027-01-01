@@ -59,7 +59,6 @@ self.onmessage = async ({data}) => {
       vm = (await runtime).newContext();
       vm.runtime.setMemoryLimit(24*1024*1024);
       vm.runtime.setMaxStackSize(512*1024);
-      vm.runtime.setInterruptHandler(()=>performance.now()>deadline);
       evaluate(`globalThis.atob = text => {
         let bits = 0, acc = 0, result = '';
         for (const char of text) {
@@ -72,6 +71,8 @@ self.onmessage = async ({data}) => {
         return result;
       }`);
       evaluate("const Intl={NumberFormat:class{format(x){return String(+x.toFixed(6))}}};"+dom+'\n'+bootstrap,true);
+      // The bundled DOM can take longer on WebView. Apply the script budget before any widget input.
+      vm.runtime.setInterruptHandler(()=>performance.now()>deadline);
       evaluate('start('+JSON.stringify(data)+')');
       data = null;
     }
