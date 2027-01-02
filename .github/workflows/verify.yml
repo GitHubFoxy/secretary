@@ -50,13 +50,16 @@ jobs:
       - run: bun run test:web
       - run: bun run check:build
         if: github.event_name != 'pull_request'
-      - name: Chat schedules in Chrome
+      - name: Chat header and drawer in Chrome
         if: github.event_name == 'pull_request'
         run: |
           (cd web && ./node_modules/.bin/vite build --outDir "$RUNNER_TEMP/header-build" --emptyOutDir)
           npm install --prefix "$RUNNER_TEMP/header" --ignore-scripts --no-audit --no-fund playwright-core@1.55.1
           cp web/browser-tests/nodes-164.js "$RUNNER_TEMP/header/header.mjs"
           CHROME="$(command -v google-chrome)" HEADER_SHOTS="$RUNNER_TEMP/header-shots" node --test-name-pattern="часы в главном чате|Машина в шапке" "$RUNNER_TEMP/header/header.mjs" "$RUNNER_TEMP/header-build"
+          cp web/browser-tests/unread-counts.cjs "$RUNNER_TEMP/header/"
+          mkdir -p "$RUNNER_TEMP/header-shots/unread"
+          CHROMIUM="$(command -v google-chrome)" SHOTS="$RUNNER_TEMP/header-shots/unread" node "$RUNNER_TEMP/header/unread-counts.cjs" "$RUNNER_TEMP/header-build"
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'pull_request'
         with:

@@ -653,8 +653,7 @@
       android.configure(mode, text?.remember ? {...text,scope:trustScope} : undefined);
     }
   }
-  let readSync = false, unread = {};
-  $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
+  let readSync = false;
   let loadDiagnostics = null;
   const receipts = replyReceipts();
   const replies = createReplyNotifications({
@@ -917,7 +916,6 @@
     if (msg.type === 'intermediateReports') { intermediateReports = msg.enabled; return; }
     if (msg.type === 'fastMode') { fastMode = msg.enabled === true; return; }
     if (msg.type === 'experimentalMode') { replies.receive(msg); setFeedMode(msg.enabled === true); return; }
-    if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
@@ -964,7 +962,6 @@
           message = '';
           reportState = new Map();
         }
-        unread = {};
         ownerName = '';
         videoInterval = '1';
         receipts.clear();
@@ -979,7 +976,6 @@
       if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
       requestedHost = null;
       readSync = msg.readSync === true;
-      if (!readSync) unread = {};
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
@@ -1734,7 +1730,7 @@
       {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
-    <TopBar unread={unreadTotal} secretary={current?.secretary} working={waitingForMode ? 0 : working.length} onworking={() => workingSheet.open()}
+    <TopBar secretary={current?.secretary} working={waitingForMode ? 0 : working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
       onschedules={current ? () => openProfile(false, null, 'schedules', current.id) : undefined}
@@ -1906,7 +1902,7 @@
 
 
     {#key routeHost}
-      <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} sessions={displaySessions} {selected} connected={connected && sessionsReceived} {drawerError} saving={edits.size > 0} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+      <SessionDrawer {sessionHref} {nodes} open={drawerOpen} sessions={displaySessions} {selected} connected={connected && sessionsReceived} {drawerError} saving={edits.size > 0} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
     {/key}
   </div>
 {/if}
