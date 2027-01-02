@@ -5,7 +5,7 @@ async function read(text:string) {
   const spoken:string[]=[], events:any[]=[];
   const lifetime=new AbortController();
   const calls={requireActive:()=>({lifetime}),target:()=>({})};
-  const sessions={get:()=>({send:(_t:string,_files:any,_a:boolean,_b:boolean,target:any)=>target.localReply(text)})};
+  const sessions={get:()=>({send:(_t:string,_files:any,{speechTarget:target}:any)=>target.localReply(text)})};
   const ended=Promise.withResolvers<void>();
   const call=conversation(calls as any,sessions as any,{id:1,callId:'test',streamId:'stream'},e=>{
     events.push(e);
@@ -43,7 +43,7 @@ test('Сбой второй части закрывает начатый зву�
   const events:string[]=[];
   const failed=Promise.withResolvers<void>();
   const calls={requireActive:()=>({lifetime:new AbortController()}),target:()=>({})};
-  const sessions={get:()=>({send:(_t:string,_files:any,_a:boolean,_b:boolean,target:any)=>target.localReply('Начало. '+'Хвост. '.repeat(60))})};
+  const sessions={get:()=>({send:(_t:string,_files:any,{speechTarget:target}:any)=>target.localReply('Начало. '+'Хвост. '.repeat(60))})};
   const link=conversation(calls as any,sessions as any,{id:1,callId:'c',streamId:'s'},(e:any)=>{
     events.push(e.kind);
     if(e.kind==='task')failed.resolve();

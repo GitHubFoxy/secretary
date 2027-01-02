@@ -337,7 +337,7 @@ test('Голосовой чат через Realtime отбрасывает фи�
 test('Перебитый обычный ответ не начинает озвучку в следующем быстром ходе',async()=>{
   const f=await start('chat-realtime');
   await f.say('Как дела?');
-  const late=f.heavy[0][4].localReply;
+  const late=f.heavy[0][2].speechTarget.localReply;
   const id=f.begin();
   late('Устаревший ответ');
   f.stream.commit(id);

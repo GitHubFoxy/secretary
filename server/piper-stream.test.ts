@@ -29,7 +29,7 @@ process.stdout.write(pcm.subarray(2001));
       const text='2026-12-30 1. Разминка. Бег 2.5 км. Заминка.';
       const gate=process.env.HOME+'/continue';
       const calls={requireActive:()=>({lifetime:new AbortController()}),target:()=>({})};
-      const sessions={get:()=>({send:(_t,_a,_b,_c,target)=>target.localReply(text)})};
+      const sessions={get:()=>({send:(_t,_a,{speechTarget:target})=>target.localReply(text)})};
       const reference=Buffer.alloc(4800);
       for(let i=0;i<2400;i++) reference.writeInt16LE(Math.round(Math.min(i*22050/24000,2204)*10),2*i);
       for(const mode of ['fast','ordinary','cancel']){
