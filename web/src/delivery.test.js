@@ -739,6 +739,21 @@ for(const retry of ['1','Mon, 01 Jan 2024 00:00:01 GMT']) test('503 сохран
   expect(commands[0].files.map(f=>f.id)).toEqual(['a','b']);
 });
 
+test('частичная загрузка сообщает общий прогресс и сохраняет оригинал при повторе', async () => {
+  const {delivery, posts} = uploadFixture(({body}, n) => {
+    if (body.name === 'b' && n === 2) return new Response(null, {status:400});
+  });
+  const sent = {images:['a','b'].map(name => ({ready:Promise.resolve({file:new File(['png'],name), frames:[]})}))};
+  const counts = [];
+  const progress = state => counts.push(state.uploadedCount);
+  await expect(delivery.prepareAttachments(sent, progress)).rejects.toThrow();
+  expect(counts.at(-1)).toBe(1);
+  const result = await delivery.prepareAttachments(sent, progress);
+  expect(counts.at(-1)).toBe(2);
+  expect(posts.map(p=>p.name)).toEqual(['a','b','b']);
+  expect(result.files.map(file=>file.id)).toEqual(['a','b']);
+});
+
 test('постоянный 503 ограничен, ручное восстановление не загружает успешный файл',async()=>{
   let busy=true;
   const {send,posts,commands,row,delivery}=uploadFixture(({body})=>{
