@@ -215,12 +215,12 @@
         }
       }
     }
-    if (scrollRequest && (sendAnchor || sentRow) && !sentRow?.isConnected) {
+    if (scrollRequest && sendAnchor && !sentRow?.isConnected) {
       sentRow = content.querySelector(`[data-message="${CSS.escape(scrollRequest)}"]`);
     }
     // Запас нужен только для короткого готового ответа. После ручной прокрутки
     // сохраняем запас, иначе браузер сам сдвинет scrollTop к новому низу.
-    const reserve = sentRow
+    const reserve = sentRow?.isConnected
       ? scroller.clientHeight - topGap - (content.getBoundingClientRect().bottom - sentRow.getBoundingClientRect().top)
       : 0;
     content.style.marginBottom = Math.max(bottomInset + 24, reserve) + 'px';
@@ -240,15 +240,18 @@
   }
 
   $effect(() => {
-    sentRow = null;
     if (scrollRequest) {
       // Решение принимаем при отправке. Возврат вниз не возобновляет отменённый переход.
       const following = untrack(() => pinned || !!sendAnchor);
-      releaseAnchor();
+      if (following) {
+        releaseAnchor();
+        sentRow = null;
+      }
       awaitingAnswer = following;
     } else {
       awaitingAnswer = false;
       if (sendAnchor) releaseAnchor();
+      sentRow = null;
     }
   });
   $effect(() => {

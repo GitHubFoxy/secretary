@@ -91,6 +91,20 @@ async function check(page, clean, width) {
   await page.setViewportSize({width, height:800});
   await settle();
 
+  const before = await list.evaluate(s => {
+    s.dispatchEvent(new WheelEvent('wheel', {deltaY:-100}));
+    return s.scrollTop -= 100;
+  });
+  await settle();
+  await send('После короткого ответа');
+  await settle();
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - before) <= 1);
+  ack();
+  await finish('Уточнение');
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - before) <= 1);
+  await list.evaluate(s => s.scrollTop = s.scrollHeight);
+  await settle();
+
   let release;
   const delayed = new Promise(resolve => release = resolve);
   await page.route('**/late.svg', async route => {
