@@ -43,9 +43,9 @@ function setup(search = '') {
     await done;
     return replies;
   }
-  async function read(path, mode = 'navigate') {
+  async function read(path, mode = 'navigate', policy = 'default') {
     let result;
-    handlers.fetch({request:{method:'GET', url:origin + path, mode}, respondWith:p => result = p});
+    handlers.fetch({request:{method:'GET', url:origin + path, mode, cache:policy}, respondWith:p => result = p});
     return (await result)?.text();
   }
   return {network, cached, requests, cache, publish, prepare, read};
@@ -97,4 +97,22 @@ test('hosted проверяет сессию на сервере даже при
   network.set('/', ['login', 'text/html']);
   expect(await read('/')).toBe('login');
   expect(await read('/?update=' + randomUUID())).toBe('login');
+});
+
+test('перезагрузка обновляет старую ленту, даже если вкладка не подготовила переход', async () => {
+  const {publish, prepare, requests, network, read} = setup();
+  const old = publish();
+  await prepare(old);
+  const next = publish();
+  expect(await read('/?session=1', 'navigate', 'reload')).toContain(next);
+  requests.length = 0;
+  expect(await read('/', 'navigate', 'no-cache')).toContain(next);
+  expect(requests).toEqual(['/build-version.json']);
+
+  publish();
+  network.set(script, ['broken', 'text/javascript']);
+  expect(await read('/', 'navigate', 'no-cache')).toContain(next);
+  network.clear();
+  expect(await read('/', 'navigate', 'reload')).toContain(next);
+  expect(await read('/?update=' + old, 'navigate', 'reload')).toContain(old);
 });
