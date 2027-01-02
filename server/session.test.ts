@@ -2126,7 +2126,7 @@ test('сводка Codex доступна в обоих режимах, внут
     sessions.setExperimentalMode(experimental);
     await sessions.configure(1,{harness:'codex',model:'gpt',reasoning:'low'});
     const main = sessions.get(1);
-    main.send('проверка');
+    main.send('проверка', [], {inputFiles:[],clientMessageId:crypto.randomUUID(),ownerInput:true});
     const call = calls[0];
     call.start();
     call.options.onEvent({method:'item/completed',params:{item:{type:'reasoning',summary:['Checking queue status']}}});
@@ -2136,7 +2136,8 @@ test('сводка Codex доступна в обоих режимах, внут
     await tick();
     const rows = chatPage(db,1).messages;
     expect(rows.filter(m=>m.kind==='progress')).toHaveLength(1);
-    expect(rows.filter(m=>m.kind==='agent' && m.progress)).toHaveLength(experimental ? 0 : 1);
+    expect(rows.filter(m=>m.kind==='agent' && m.progress).map(m=>m.text)).toEqual(['Проверяю очередь']);
+    expect(chatPage(db,1,undefined,undefined,true).messages.some(m=>m.progress)).toBe(false);
     expect(rows.filter(m=>m.kind==='agent' && m.text==='Готово')).toHaveLength(1);
     expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(experimental ? 0 : 1);
     db.close();
