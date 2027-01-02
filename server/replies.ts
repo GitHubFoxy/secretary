@@ -2,7 +2,7 @@ import {eventById,eventRows,parseEventRow} from './event-archive';
 import {recordNotice} from './notification-log';
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
-import { agentAnswer, ownerReplyText } from './chat';
+import { agentAnswer, ownerReplyText, standardFinal } from './chat';
 import { markdownText } from './speech-text';
 
 function experimental(db:Database) {
@@ -44,8 +44,10 @@ function migrationBoundary(db: Database) {
   return Number(db.query('SELECT through_cursor FROM owner_chat_migration WHERE id=1').values()[0]?.[0] ?? 0);
 }
 
-function policy(cursor:number, legacy:number|null) {
-  return legacy===null ? 'standard' : cursor>legacy ? 'tool' : 'legacy';
+function registered(event:any,cursor:number, legacy:number|null) {
+  if (legacy === null) return visible(event,'standard');
+  if (cursor <= legacy) return visible(event,'legacy');
+  return visible(event,standardFinal(event) ? 'standard' : 'tool');
 }
 
 function *unread(db:Database,after:number,through:number) {
@@ -57,8 +59,8 @@ function *unread(db:Database,after:number,through:number) {
     WHERE r.session_id=? AND seen=0 AND cursor>? AND cursor<=? ORDER BY cursor`);
   for (const {cursor} of rows.iterate(SECRETARY_ID,after,through)) {
     const event = readEvent(db,cursor);
-    const reply = visible(event,policy(cursor,legacy));
-    if (reply) yield {cursor,...reply,confirmed:cursor<=boundary && !reply.tool && !!visible(event,'legacy')};
+    const reply = registered(event,cursor,legacy);
+    if (reply) yield {cursor,...reply,confirmed:!reply.tool && (cursor<=boundary ? !!visible(event,'legacy') : standardFinal(event))};
   }
 }
 
@@ -75,7 +77,7 @@ export function unreadCounts(db: Database) {
   const current = new Map<number,boolean>();
   let count=0;
   for (const {cursor} of db.query<{cursor:number},[number]>('SELECT cursor FROM chat_replies WHERE session_id=? AND seen=0').all(SECRETARY_ID)) {
-    const allowed = previous?.get(cursor) ?? !!visible(readEvent(db,cursor),policy(cursor,legacy));
+    const allowed = previous?.get(cursor) ?? !!registered(readEvent(db,cursor),cursor,legacy);
     current.set(cursor,allowed);
     if (allowed) count++;
   }

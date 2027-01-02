@@ -1,5 +1,5 @@
 import { SessionCreationRejected, type NewSession, type SessionSettings } from './session-creation';
-import {latestEvent} from './event-archive';
+import {latestEvent,eventById,parseEventRow} from './event-archive';
 import { DeviceActions, recoverDevices } from './device-actions';
 import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
@@ -23,7 +23,7 @@ import { Sudo } from './sudo';
 import { Schedules } from './schedules';
 import { recall } from './database';
 import type { Database } from 'bun:sqlite';
-import { chatHistory, reportText, usageLimitText } from './chat';
+import { standardFinal, chatHistory, reportText, usageLimitText } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
 import { FILE_OUTPUT, GROUP_PROMPT, secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
@@ -609,6 +609,12 @@ export class Sessions {
     session.onReplies = registered => {
       const cursors = [];
       for (const {cursor, sessionId, seen} of registered) {
+        // Raw already received this event. Messenger needs its original cursor after confirmation.
+        if (sessionId === SECRETARY_ID && this.experimentalMode) {
+          const row = eventById(this.db,cursor);
+          const event = row && parseEventRow(row);
+          if (event && standardFinal(event)) this.options.onEvent(this.get(SECRETARY_ID),event,cursor);
+        }
         if (seen) {
           this.pendingSeen.set(cursor, sessionId);
           if (sessionId===SECRETARY_ID) recordNotice(this.db,cursor,'suppressed');
