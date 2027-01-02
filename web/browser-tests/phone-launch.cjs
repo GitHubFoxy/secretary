@@ -19,7 +19,12 @@ const path = require('node:path');
       const emit = event=>socket.send(JSON.stringify(event));
       socket.onMessage(data=>{
         const msg=JSON.parse(data);
-        if (msg.type==='send') requests.push(msg);
+        if (msg.type==='send') {
+          requests.push(msg);
+          if (process.env.CHAT_ONLY) emit({type:'message',sessionId:msg.id,message:{
+            kind:'user',text:msg.text,clientMessageId:msg.clientMessageId,cursor:requests.length
+          }});
+        }
         const grant=msg.type==='androidState' && msg.installed ? {registration:'test-'+ ++registrations} : {};
         emit({type:'reply',requestId:msg.requestId,messages:[],queue:[],...grant});
       });
@@ -48,10 +53,14 @@ const path = require('node:path');
         'Проверь учебный пример. '.repeat(160) + '\n\nПосмотри цены Rostic’s на телефоне.';
       await field.fill(article);
       await page.getByRole('button',{name:'Отправить',exact:true}).click();
-      await page.getByText('Статья об агентах.',{exact:false}).first().waitFor({timeout:5000});
+      const row = page.locator('[data-message]').filter({hasText:'Статья об агентах.'});
+      await row.waitFor({timeout:5000});
       await page.waitForTimeout(500);
       assert.equal(requests.length,1);
       assert.equal(requests[0].text,article);
+      assert.equal(requests[0].id,1);
+      assert.equal(await row.count(),1);
+      assert.equal(await row.getAttribute('data-message'),requests[0].clientMessageId);
       assert.ok(requests[0].clientMessageId);
       assert.equal(requests[0].androidRegistration,undefined);
       assert.equal(registrations,0);
