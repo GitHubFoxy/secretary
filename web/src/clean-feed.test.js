@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {receiveMessage, mergeHistory} from './history.js';
-import {withAcceptance, retainCleanSend, failureKey, failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
+import {retainCleanSend, failureKey, failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -205,19 +205,16 @@ test('виджет Host остаётся рядом с ответом один �
   expect(feed([visual])[0]).toMatchObject({...visual,key:'1:2'});
 });
 
-test('Ок только для принятой просьбы до ответа, без дубля после ACK и истории', () => {
-  const local = {kind:'preparing',key:'a',acknowledged:true};
-  const user = row('user',{clientMessageId:'a'});
-  const show = (rows,id='a',connected=true) => withAcceptance(rows,id,connected).map(m=>m.text);
-  expect(show(feed([], [local]), null)).not.toContain('Ок');
-  expect(show(feed([], [local]))).toEqual([undefined,'Ок']);
-  expect(show(feed([user,user],[local]))).toEqual(['Тест','Ок']);
-  expect(show(feed([user,row('agent',{cursor:2,text:'Готово'})]))).toEqual(['Тест','Готово']);
-  expect(show(feed([user]),null)).toEqual(['Тест']);
-  expect(show(feed([user]),'a',false)).toEqual(['Тест']);
-  expect(show(feed([user,row('user',{cursor:2,clientMessageId:'b'})]),'b')).toEqual(['Тест','Тест','Ок']);
-  for (const fields of [{error:true},{acknowledged:false},{uncertain:true}])
-    expect(show(feed([], [{...local,...fields}]))).not.toContain('Ок');
+test('ACK оставляет одну строку владельца, настоящее Ок приходит только от модели', () => {
+  for (const fields of [{kind:'preparing'}, {kind:'voice'}, {kind:'user',images:[{name:'photo.png'}]}]) {
+    const local = {...fields,key:'a',acknowledged:true};
+    const user = row('user',{clientMessageId:'a'});
+    expect(feed([], [local])).toMatchObject([local]);
+    expect(feed([user,user],[local]).map(m=>m.kind)).toEqual(['user']);
+    const reply = row('agent',{cursor:2,text:'Ок'});
+    expect(feed([user,reply],[local]).map(m=>m.text)).toEqual(['Тест','Ок']);
+    expect(feed([], [{...local,error:true}])[0].error).toBe('Не удалось отправить сообщение.');
+  }
 });
 
 test('текст и голос сохраняют порядок после возврата и подтверждений', () => {

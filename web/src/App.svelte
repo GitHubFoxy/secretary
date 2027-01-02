@@ -1,7 +1,7 @@
 <script>
   import { legacyNodePhotos, nodeImageError } from '../../server/attachment-limits.js';
   import FailureStatus from './components/FailureStatus.svelte';
-  import { withAcceptance, retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {offerMenu, phoneLaunch, phoneRoute} from './phone-request.js';
@@ -492,11 +492,7 @@
     onRestored:items => { restoredChecks = items; },
     confirmRequest:(id,key) => connection.confirmSend(id,key),
     recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
-    uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: async (value, timeout, late) => {
-    const reply = await connection.request(value, timeout, late);
-    if (value.type === 'send' && value.id === selected) acknowledgeRequest(value.clientMessageId);
-    return reply;
-  }, fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+    uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: connection.request, fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -866,14 +862,6 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   // Older Hosts send the machine list immediately before hello.
   let pendingNodes;
-  let acceptedRequest, lastAccepted, acceptanceTimer;
-  $: if (!clean || !connected) acceptedRequest = null;
-  function acknowledgeRequest(id) {
-    if (!clean || !connected || !id || id === lastAccepted) return;
-    lastAccepted = acceptedRequest = id;
-    clearTimeout(acceptanceTimer);
-    acceptanceTimer = setTimeout(() => { acceptedRequest = null; }, 4000);
-  }
   function handleMessage(msg) {
     if (!cacheChat && !connected && msg.type !== 'hello') {
       if (msg.type === 'nodes') pendingNodes = msg;
@@ -1067,7 +1055,6 @@
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
       if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
-      if (clean && m.kind === 'user') acknowledgeRequest(m.clientMessageId);
       if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
@@ -1530,9 +1517,8 @@
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
   ];
-  $: messages = waitingForMode ? [] : clean ? withAcceptance(
-    cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded),
-    acceptedRequest, connected) : sendOrder(selected, [
+  $: messages = waitingForMode ? [] : clean ?
+    cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded) : sendOrder(selected, [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
@@ -1635,7 +1621,6 @@
     document.addEventListener('focusout', update);
     update();
     return () => {
-      clearTimeout(acceptanceTimer);
       window.removeEventListener('focus', delivery.wake);
       showError();
       if (power) {

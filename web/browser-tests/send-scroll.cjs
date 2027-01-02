@@ -69,12 +69,15 @@ async function check(page, clean, width) {
     assert.ok(y > 100 && y < await list.evaluate(s => s.clientHeight), text+' y='+y);
     assert.ok(await list.evaluate(s => parseFloat(s.firstElementChild.style.marginBottom) < s.clientHeight / 2));
   };
+  const ok = list.getByText('Ок', {exact:true});
   await send('Первый вопрос');
   await inContext('Первый вопрос');
+  assert.equal(await ok.count(),0);
   ack();
   socket.send(JSON.stringify({type:'agent_preview', sessionId:1, text:'Первые слова'}));
   if (!clean) await page.getByText('Первые слова').waitFor();
   await inContext('Первый вопрос');
+  assert.equal(await ok.count(),0);
   await shot('stream');
   append({kind:'agent', text:'Начало ответа'});
   await page.getByText('Начало ответа').waitFor();
@@ -114,6 +117,7 @@ async function check(page, clean, width) {
   await send('Подпись фото');
   ack([{url:'/late.svg',type:'image/png',name:'test.png'}]);
   await inContext('Подпись фото');
+  assert.equal(await ok.count(),0);
   await finish('Продолжение '.repeat(400));
   await page.getByText(/Продолжение/).waitFor();
   assert.ok(Math.abs(await gap('Подпись фото') - 12) <= 1);
@@ -145,7 +149,17 @@ async function check(page, clean, width) {
   await finish('Ответ на уточнение');
   await page.waitForTimeout(500);
   assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - manual) < 1);
-  if (clean) return;
+  if (clean) {
+    status('running');
+    append({kind:'user',text:'[Голосовое 0:05] Голосовая проверка',clientMessageId:'test-voice'});
+    await list.getByText('Голосовая проверка',{exact:false}).waitFor();
+    await settle();
+    assert.equal(await ok.count(),0);
+    await finish('Ок');
+    await ok.waitFor();
+    assert.equal(await ok.count(),1);
+    return;
+  }
   const bottom = async () => {
     await list.evaluate(s => s.scrollTop = s.scrollHeight);
     await settle();
