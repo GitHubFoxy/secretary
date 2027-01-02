@@ -682,7 +682,10 @@ test('архив сохраняет чистую историю, квитанц�
     const reply = add(tool);
     const register = (cursor:number) => confirmReply(db,{cursor,sessionId:1,seen:false});
     expect(register(reply)).toHaveLength(1);
-    const internal = add({type:'result',result:'Служебное'});
+    const internal = add({type:'result',result:'Служебное',internalAnswer:true});
+    const standard = add({type:'result',result:'Подтверждённый финал'});
+    expect(confirmReply(db,{cursor:standard,sessionId:1,seen:false,standardTurn:true})).toHaveLength(1);
+    add({type:'result',result:'Без подтверждения'});
     db.run('INSERT INTO secretary_replies(cursor,session_id,seen) VALUES (?,1,0)',[internal]);
     db.run("INSERT INTO owner_reply_outbox(id,seq,cursor) VALUES ('a',1,?)",[reply]);
     const read = () => ({
@@ -691,11 +694,11 @@ test('архив сохраняет чистую историю, квитанц�
       input:receiptFields(db,input,'user'), reply:receiptFields(db,reply,'agent'),
     });
     const before = read();
-    expect(before.messages).toEqual([input,reply]);
-    expect(before.notices).toEqual([reply]);
+    expect(before.messages).toEqual([input,reply,standard]);
+    expect(before.notices).toEqual([reply,standard]);
     archiveEvents(db,{keepRecent:0});
     expect(read()).toEqual(before);
-    expect(unreadCounts(db).counts).toEqual({1:1});
+    expect(unreadCounts(db).counts).toEqual({1:2});
     expect(register(add(tool))).toHaveLength(0);
     add({type:'user',clientMessageId:'b',message:{role:'user',content:'Ещё раз'}});
     expect(register(add(tool))).toHaveLength(1);

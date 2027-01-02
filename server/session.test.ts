@@ -1911,7 +1911,7 @@ test('после отчёта Specialist доставленный ответ п�
 });
 
 test('служебные события, прерванные ходы и NO_REPLY не дают запасного ответа', async () => {
-  const { sessions, calls, published } = setup();
+  const { db, sessions, calls, published } = setup();
   sessions.setExperimentalMode(true);
   const main = sessions.get(1);
   for (const event of [
@@ -1945,7 +1945,10 @@ test('служебные события, прерванные ходы и NO_REP
   last.end(false);
   await tick();
   expect(published.filter(e => e.type === 'secretary_reply')).toEqual([]);
-  expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent')).toEqual([]);
+  expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent')).toEqual([
+    {kind:'agent',progress:true,text:'план'},
+  ]);
+  expect(chatPage(db,1,undefined,undefined,true).messages.filter(m=>m.kind==='agent')).toEqual([]);
 });
 
 test('после подтверждённого ответа рестарт не запускает ход, новый вопрос разрешает тот же ответ', async () => {
@@ -5348,6 +5351,7 @@ test('Чистый чат — адресный ответ, вложение и �
   calls[0].answer('лишний финал');
   await tick();
   expect(page().map(m=>m.text)).toEqual(['Покажи файл','Готово','Отчёт']);
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['комментарий','Готово','Отчёт']);
   send('Второй вопрос');
   calls[1].start();
   calls[1].answer('внутренний текст');
