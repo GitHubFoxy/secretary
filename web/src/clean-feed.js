@@ -7,6 +7,8 @@ const ownerKinds = new Set(['user', 'uncertain', 'cancelled']);
 export function isCleanMessage(m) {
   if (m.cleanVisible !== true || m.report || m.reportId || m.reportText != null ||
       m.system || m.service || m.progress) return false;
+  if (m.kind === 'artifact') return typeof m.title === 'string' && !!m.title.trim() &&
+    typeof m.id === 'string' && !!m.id.trim() && Number.isSafeInteger(m.version) && m.version > 0;
   if (m.kind === 'visual') return typeof m.title === 'string' && !!m.title.trim() &&
     typeof m.html === 'string' && !!m.html.trim();
   if (approvals.has(m.kind)) return true;
@@ -93,7 +95,9 @@ export function cleanMessages(history, active, local, sessionId, rejected = new 
     const owner = ownerKinds.has(m.kind);
     const key = owner && m.clientMessageId || `${sessionId}:${m.cursor}`;
     if (seen.has(key)) continue;
-    if (m.kind === 'visual') {
+    if (m.kind === 'artifact') {
+      rows.push({kind:m.kind, key, cursor:m.cursor, title:m.title, id:m.id, version:m.version, cleanVisible:true});
+    } else if (m.kind === 'visual') {
       rows.push({kind:m.kind, key, cursor:m.cursor, title:m.title, html:m.html, cleanVisible:true});
     } else if (approvals.has(m.kind)) {
       if (m.status || rejected.has(`${m.kind}:${m.id}`)) continue;

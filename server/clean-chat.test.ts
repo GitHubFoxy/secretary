@@ -81,3 +81,21 @@ test('Явный виджет виден онлайн и в истории чи�
     expect(chatPage(db,1,undefined,undefined,true).messages).toEqual([{...visible,cursor}]);
   } finally { db.close(); }
 });
+
+test('preview_html в Мессенджере онлайн и в истории содержит только карточку', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const card = {kind:'artifact', id:crypto.randomUUID(), title:'Карточка', version:1, cleanVisible:true};
+    const event = {type:'html_document', id:card.id, title:card.title, version:1, html:'private'};
+    const project = (e:object) => cleanMessage(db,e,chatMessage(e));
+    expect(project(event)).toEqual(card);
+    const cursor = writeEvent(db,1,event);
+    for (const extra of [{system:true},{reportId:'id'},{progress:true},{service:true},{internalAnswer:true},{version:0},{id:''}]) {
+      const hidden = {...event,...extra};
+      expect(project(hidden)).toBeNull();
+      writeEvent(db,1,hidden);
+    }
+    expect(chatPage(db,1,undefined,undefined,true).messages.map(({cursor,...m})=>m)).toEqual([card]);
+    expect(chatPage(db,1).messages.find(m=>m.cursor===cursor)).toMatchObject({kind:'artifact',id:card.id});
+  } finally {db.close();}
+});
