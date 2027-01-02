@@ -1112,7 +1112,7 @@
       current.status === 'running' || !!queue.length);
     if (route) {
       if (route === 'blocked') return showError('Откройте управление телефоном в основном чате после завершения хода, без вложений.');
-      if (route === 'profile' && !phone.apk && trustScope && trustedRequest(text)) {
+      if (route === 'remote') {
         if (checkingPhone) return;
         const id = selected, epoch = connectionEpoch;
         checkingPhone = true;
@@ -1120,7 +1120,6 @@
         checkingPhone = false;
         if (id !== selected || epoch !== connectionEpoch || message.trim() !== text || images.length ||
             !phone.eligible || phone.busy || !connected || profileOpen || hostChanged) return;
-        if (!phoneGrant) { openPhone(); return; }
       } else {
         if (route === 'profile') { openPhone(); return; }
         onphone(route);

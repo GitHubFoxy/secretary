@@ -1,21 +1,19 @@
 import {expect, test} from 'bun:test';
 import {phoneCommand} from '../../server/android-command.js';
-import {offerMenu, phoneRequest, phoneRoute, phoneLaunch} from './phone-request.js';
+import {offerMenu, phoneRoute, phoneLaunch} from './phone-request.js';
 
 const request = 'Покажи цены Rostic’s на телефоне';
 const phone = {eligible:true, host:true, ready:true, apps:['ru.kfc.kfc_delivery']};
 
-test('запрос на телефоне остаётся черновиком до явного согласия для нужного пакета', () => {
-  for (const text of [request,'Открой Ростикс на моём телефоне','Посмотри купоны в Android']) {
-    expect(phoneRequest(text)).toBe(true);
-    expect(phoneRoute(text,{...phone,ready:false})).toBe('profile');
-    expect(phoneRoute(text,{...phone,host:false})).toBe('profile');
-    expect(phoneRoute(text,phone,true)).toBe('blocked');
-    expect(phoneRoute(text,phone)).toBeUndefined();
+test('обычная стрелка не открывает управление по словам в тексте', () => {
+  const article = 'Агенты и управление задачами.\n\n' + 'Проверь пример. '.repeat(200) +
+    '\n\nПосмотри цены Rostic’s на телефоне';
+  for (const text of [article,article.replaceAll('\n',' '),request,'Открой Ростикс на моём телефоне','Посмотри купоны в Android']) {
+    expect(phoneRoute(text,{...phone,apk:true,ready:false,trustHost:true})).toBeUndefined();
+    expect(phoneRoute(text,{...phone,host:false})).toBeUndefined();
+    expect(phoneRoute(text,{...phone,apps:['ru.scrtrbot.coupons']})).toBeUndefined();
   }
-  expect(phoneRoute(request,{...phone,apps:['ru.scrtrbot.coupons']})).toBe('profile');
-  expect(phoneRequest('Покажи цены Rostic’s')).toBe(false);
-  expect(phoneRequest('Расскажи о телефоне')).toBe(false);
+  expect(phoneRoute(article,{...phone,trustHost:true},true)).toBeUndefined();
 });
 
 test('управляющие команды остаются локальными при неподходящем контексте', () => {
@@ -64,15 +62,15 @@ test('явная просьба посмотреть меню Rostic’s на An
 });
 
 test('доверенный телефон не открывает форму запуска при каждой прямой просьбе', () => {
-  const trusted = {...phone,ready:false,active:true,trusted:true};
+  const trusted = {...phone,apk:true,trustHost:true,ready:false,active:true,trusted:true};
   expect(phoneRoute(request,trusted)).toBeUndefined();
   expect(phoneRoute(request,trusted,true)).toBe('blocked');
-  expect(phoneRoute(request,{...trusted,trusted:false})).toBe('profile');
+  expect(phoneRoute(request,{...trusted,trusted:false})).toBeUndefined();
 });
 
 test('клиент направляет прямую прокрутку в доверенный канал даже с ПК', () => {
   const desktop = {eligible:true, host:true, trustHost:true};
-  expect(phoneRoute('Прокрути на телефоне меню',desktop)).toBe('profile');
+  expect(phoneRoute('Прокрути на телефоне меню',desktop)).toBe('remote');
   expect(phoneRoute('Прокрути на телефоне меню',{...desktop,trusted:true})).toBeUndefined();
   expect(phoneRoute('Прокрути на телефоне меню',desktop,true)).toBe('blocked');
 });
