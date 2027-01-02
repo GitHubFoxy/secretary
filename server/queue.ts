@@ -2,7 +2,7 @@ import { launchFailure, lifetime } from './retry';
 import { enqueueVoice, resolveVoice } from './voice-operations';
 import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
-import { assignmentDecision, canDispatch, continuationTask, steerParent } from './assignment-watch';
+import { assignmentDecision, assignmentOrigin, canSteerReport } from './assignment-watch';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { ownerQueue, chatReport } from './chat';
@@ -289,25 +289,12 @@ export class MessageQueue {
     // A previous Host discards isolated inputs at startup. It cannot safely run a protected continuation.
     let assignmentTask:number|undefined;
     const saved = this.db.transaction(() => {
-      if (origin?.kind==='send' && mode==='steer')
-        origin={kind:'send',parent:steerParent(this.db,origin.parent,this.sessionId)};
-      if (origin?.kind==='resume' || origin?.kind==='send')
-        assignmentTask=continuationTask(this.db,origin.kind,origin.parent);
-      if (origin?.kind==='report' && this.sessionId===SECRETARY_ID)
-        assignmentTask=this.db.query<{task:number},[string]>(`
-          SELECT w.task FROM request_steps source JOIN assignment_watch w ON w.step=source.id
-          WHERE source.report=?`).get(origin.report)?.task;
+      ({assignmentTask,origin}=assignmentOrigin(this.db,this.sessionId,origin,mode==='steer'));
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
         images, files, jobUntil, receivedAt, assignmentTask, isolated:assignmentTask ? true : isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
         privateRoute: route === ReportRoute.PrivateWorker || route === ReportRoute.PrivateExecutor ? route : undefined,
         ownerRoute: route === ReportRoute.Owner, delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
       }), voice ? 1 : 0);
-      if (origin?.kind==='resume' && origin.parent<0) {
-        const rowRoot=this.db.query<{root:number},[number,number]>(
-          'SELECT root FROM assignment_watch WHERE step=? AND owner=?').get(origin.parent,this.sessionId);
-        if (!rowRoot) throw Error('Нет поручения для восстановления');
-        origin={kind:'resume',parent:rowRoot.root};
-      }
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));
       if (origin?.kind==='resume') this.db.run(`UPDATE pending_messages SET launch_failures=?,
@@ -387,14 +374,7 @@ export class MessageQueue {
     if (!item.assignmentTask) return true;
     if (this.sessionId !== SECRETARY_ID || !turn || item.mode !== 'steer' ||
         item.plainMessage || item.system || item.callReport || item.isolated || item.voice || item.callId) return false;
-    return canDispatch(this.db, this.sessionId, item.assignmentTask, item.id) &&
-      !!this.db.query(`SELECT 1 FROM assignment_watch w
-        JOIN request_steps root ON root.id=w.root AND root.session=? AND root.turn_id=?
-        JOIN request_steps child ON child.id=w.step AND child.session=w.owner
-        JOIN request_steps receipt ON receipt.parent=child.id AND receipt.session=root.session
-        WHERE w.task=? AND root.state='accepted' AND root.kind='request'
-          AND receipt.id=? AND receipt.kind='report' AND receipt.state='queued'`)
-        .get(this.sessionId, turn, item.assignmentTask, item.id);
+    return canSteerReport(this.db,this.sessionId,item.assignmentTask,item.id,turn);
   }
 
   peekWaiting(waiting: ReadonlySet<Message>, route: ReportRoute) {

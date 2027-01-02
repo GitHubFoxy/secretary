@@ -1,3 +1,4 @@
+import {holdsSchedule} from './assignment-watch';
 import { ReportRoute } from './queue';
 import type { Database } from 'bun:sqlite';
 import type { Sessions } from './sessions';
@@ -93,11 +94,7 @@ export class Schedules {
         this.db.query('DELETE FROM schedules WHERE id = ?').run(row.id);
         continue;
       }
-      if (row.continuation && this.db.query(`SELECT 1 FROM assignment_watch w WHERE step=?
-        AND (phase IN ('paused','waiting','cancelled','blocked')
-          OR EXISTS(SELECT 1 FROM pending_messages WHERE json_extract(images,'$.assignmentTask')=w.task)
-          OR EXISTS(SELECT 1 FROM request_steps r JOIN request_steps n ON n.parent=r.id
-          WHERE r.kind='report' AND r.parent=w.step AND n.kind='send' AND n.state='queued'))`).get(row.continuation)) continue;
+      if (row.continuation && holdsSchedule(this.db,row.continuation)) continue;
       const session = this.sessions.get(row.session_id);
       if (row.continuation && (session.busy || session.queue.length)) continue;
       if (session.revoked) {
