@@ -85,7 +85,7 @@ test('событие ответа публикуется только после
   calls[0].options.onEvent({type:'result', result:'# Ответ\n- **Ссылка**: [сайт](https://example.org)\n- `команда`'});
   expect(published.filter(e => e.type === 'secretary_reply')).toEqual([]);
   calls[0].end(true); await tick();
-  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', cursor:chatPage(db, 1).messages.at(-1)!.cursor, text:'Ответ\n• Ссылка: сайт\n• команда'}]);
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', confirmed:true, cursor:chatPage(db, 1).messages.at(-1)!.cursor, text:'Ответ\n• Ссылка: сайт\n• команда'}]);
   const specialist = await create();
   specialist.send('задача'); calls[1].start(); calls[1].answer('готово'); await tick();
   secretary.send('ещё'); calls[2].start(); calls[2].options.onEvent({type:'result', result:'черновик'}); calls[2].end(false); await tick();
@@ -110,8 +110,8 @@ for (const completed of [true, false]) {
     calls[1].answer('второй');
     await tick();
     const second = chatPage(db, 1).messages.at(-1)!.cursor;
-    const expected = [{ cursor: second, text: 'второй' }];
-    if (completed) expected.unshift({ cursor: first, text: 'первый' });
+    const expected = [{ confirmed:true, cursor: second, text: 'второй' }];
+    if (completed) expected.unshift({ confirmed:true, cursor: first, text: 'первый' });
     expect(replies(db, 0).items).toEqual(expected);
     expect(published.filter(e => e.type === 'secretary_reply')).toEqual(
       expected.map(reply => ({ type: 'secretary_reply', ...reply })),
@@ -1795,7 +1795,7 @@ test('раннее прочтение относится к конкретном
   secretary.send('два'); calls[1].start(); calls[1].answer('**да**'); await tick();
   const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
   expect(cursor).toBeGreaterThan(first);
-  expect(replies(db, first).items).toEqual([{cursor, text:'да'}]);
+  expect(replies(db, first).items).toEqual([{confirmed:true, cursor, text:'да'}]);
   for (const bad of [cursor + 1, -1, 1.5, '1', null, Number.MAX_SAFE_INTEGER + 1]) {
     expect(() => replies(db, bad as number)).toThrow();
     expect(() => sessions.replySeen(bad as number)).toThrow();
@@ -1911,7 +1911,7 @@ test('после отчёта Specialist доставленный ответ п�
 });
 
 test('служебные события, прерванные ходы и NO_REPLY не дают запасного ответа', async () => {
-  const { sessions, calls, published } = setup();
+  const { db, sessions, calls, published } = setup();
   sessions.setExperimentalMode(true);
   const main = sessions.get(1);
   for (const event of [
@@ -1945,7 +1945,10 @@ test('служебные события, прерванные ходы и NO_REP
   last.end(false);
   await tick();
   expect(published.filter(e => e.type === 'secretary_reply')).toEqual([]);
-  expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent')).toEqual([]);
+  expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent')).toEqual([
+    {kind:'agent',progress:true,text:'план'},
+  ]);
+  expect(chatPage(db,1,undefined,undefined,true).messages.filter(m=>m.kind==='agent')).toEqual([]);
 });
 
 test('после подтверждённого ответа рестарт не запускает ход, новый вопрос разрешает тот же ответ', async () => {
@@ -2042,17 +2045,18 @@ test('смена режима во время ответа не разделяе
   const history = [...chatPage(db, 1, last[0].cursor).messages, ...last].filter(m => m.kind === 'agent').map(({cursor, text}) => ({cursor, text}));
   expect(history).toHaveLength(16);
   const explicit = history.filter((_,i)=>i%2===1).map(item=>({...item,replySource:'tool'}));
-  expect(published.filter(e => e.type === 'secretary_reply')).toEqual(explicit.map(item => ({type:'secretary_reply', ...item})));
-  // Ordinary turns are registered even when clean mode hides them at completion.
-  const first = replies(db, 0);
-  expect([...first.items, ...replies(db, first.through).items]).toEqual(
-    history.map((item,i)=>i%2===1 ? {...item,replySource:'tool'} : item));
-  sessions.setExperimentalMode(true);
-  expect(replies(db, 0).items).toEqual(explicit);
+  const expected = history.map((item,i)=>i%2===1 ? {...item,replySource:'tool'} : {...item,confirmed:true});
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual(expected.map(item => ({type:'secretary_reply', ...item})));
+  for (const enabled of [false,true]) {
+    sessions.setExperimentalMode(enabled);
+    const first = replies(db, 0);
+    expect([...first.items, ...replies(db, first.through).items]).toEqual(expected);
+  }
   for (const {cursor} of explicit) sessions.replySeen(cursor);
-  expect(replies(db, 0).items).toEqual([]);
+  const unread = expected.filter((_,i)=>i%2===0);
+  expect(replies(db, 0).items).toEqual(unread);
   sessions.setExperimentalMode(false);
-  expect(replies(db, 0).items).toEqual(history.filter((_,i)=>i%2===0));
+  expect(replies(db, 0).items).toEqual(unread);
 });
 
 test('ошибка журнала откатывает ответ MCP, повтор после восстановления сохраняет одну копию', async () => {
@@ -2125,7 +2129,7 @@ test('сводка Codex доступна в обоих режимах, внут
     sessions.setExperimentalMode(experimental);
     await sessions.configure(1,{harness:'codex',model:'gpt',reasoning:'low'});
     const main = sessions.get(1);
-    main.send('проверка');
+    main.send('проверка', [], {inputFiles:[],clientMessageId:crypto.randomUUID(),ownerInput:true});
     const call = calls[0];
     call.start();
     call.options.onEvent({method:'item/completed',params:{item:{type:'reasoning',summary:['Checking queue status']}}});
@@ -2135,7 +2139,8 @@ test('сводка Codex доступна в обоих режимах, внут
     await tick();
     const rows = chatPage(db,1).messages;
     expect(rows.filter(m=>m.kind==='progress')).toHaveLength(1);
-    expect(rows.filter(m=>m.kind==='agent' && m.progress)).toHaveLength(experimental ? 0 : 1);
+    expect(rows.filter(m=>m.kind==='agent' && m.progress).map(m=>m.text)).toEqual(['Проверяю очередь']);
+    expect(chatPage(db,1,undefined,undefined,true).messages.some(m=>m.progress)).toBe(false);
     expect(rows.filter(m=>m.kind==='agent' && m.text==='Готово')).toHaveLength(1);
     expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(experimental ? 0 : 1);
     db.close();
@@ -3307,7 +3312,7 @@ for (const seen of [false, true]) {
         db = openDatabase(path);
         const restored = setup(db);
         expect(replyHello(db).replyCursor).toBe(cursor);
-        expect(replies(db, 0).items).toEqual(seen || i ? [] : [{cursor, text:'ответ'}]);
+        expect(replies(db, 0).items).toEqual(seen || i ? [] : [{confirmed:true, cursor, text:'ответ'}]);
         expect(unreadCounts(db).counts).toEqual(seen || i ? {} : {1:1});
         expect(restored.sessions.replySeen(cursor)).toBe(true);
         expect(restored.published.some(e => e.type === 'secretary_reply')).toBe(false);
@@ -3338,7 +3343,7 @@ for (const seen of [false, true]) test('отказ INSERT confirmed_replies со
       db.close();
       db = openDatabase(path);
       setup(db);
-      expect(replies(db, 0)).toEqual({items:seen ? [] : [{cursor,text:'A'}], through:cursor, hasMore:false});
+      expect(replies(db, 0)).toEqual({items:seen ? [] : [{confirmed:true, cursor,text:'A'}], through:cursor, hasMore:false});
       expect(unreadCounts(db).counts).toEqual(seen ? {} : {1:1});
     }
   } finally {
@@ -3364,12 +3369,12 @@ for (const owner of [false, true]) test('догоняющая рассылка A
   if (owner) main.replyToUser('B');
   calls[1].answer('B');
   await tick();
-  expect(notifications()).toEqual(owner ? ['B'] : ['A','B']);
+  expect(notifications()).toEqual(['A','B']);
   main.send('третий');
   calls[2].start();
   calls[2].answer('C');
   await tick();
-  expect(notifications()).toEqual(owner ? ['B'] : ['A','B','C']);
+  expect(notifications()).toEqual(owner ? ['A','B'] : ['A','B','C']);
   expect(replies(db,0).items.map(item => item.text)).toEqual(notifications());
   db.close();
 });
@@ -5346,6 +5351,7 @@ test('Чистый чат — адресный ответ, вложение и �
   calls[0].answer('лишний финал');
   await tick();
   expect(page().map(m=>m.text)).toEqual(['Покажи файл','Готово','Отчёт']);
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['комментарий','Готово','Отчёт']);
   send('Второй вопрос');
   calls[1].start();
   calls[1].answer('внутренний текст');
@@ -5410,7 +5416,7 @@ test('Чистый чат — два сбоя после приёма имеют
   } finally {db.close()}
 });
 
-test('Чистый чат скрывает обычный финал прежнего режима после смены режима и рестарта', async () => {
+test('Чистый чат сохраняет обычный финал прежнего режима после смены режима и рестарта', async () => {
   const dir=mkdtempSync(join(tmpdir(),'standard-final-'));
   const path=join(dir,'test.sqlite');
   const {db,sessions,calls}=setup(openDatabase(path));
@@ -5421,13 +5427,13 @@ test('Чистый чат скрывает обычный финал прежн�
     await tick();
     sessions.setExperimentalMode(true);
     const page=(d:Database)=>chatPage(d,1,undefined,undefined,true).messages.map(m=>m.text);
-    expect(page(db)).toEqual(['Вопрос']);
+    expect(page(db)).toEqual(['Вопрос','Прежний финал']);
     sessions.setExperimentalMode(false);
     expect(chatPage(db,1).messages.map(m=>m.text)).toContain('Прежний финал');
     sessions.setExperimentalMode(true);
     db.close();
     const restarted=openDatabase(path);
-    try {expect(page(restarted)).toEqual(['Вопрос']);
+    try {expect(page(restarted)).toEqual(['Вопрос','Прежний финал']);
       expect(chatPage(restarted,1).messages.map(m=>m.text)).toContain('Прежний финал');}
     finally {restarted.close()}
   } finally {db.close();rmSync(dir,{recursive:true,force:true})}

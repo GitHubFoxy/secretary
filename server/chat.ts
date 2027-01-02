@@ -361,6 +361,14 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
 }
 
 // Share the allow-list between live messages and replay. Leave agent context and journals intact.
+// Only a registered, top-level standard answer can cross into Messenger.
+export function standardFinal(event:any) {
+  return event.type !== 'owner_reply' && event.replySource === undefined &&
+    !event.service && !event.voice && event.callId == null && !event.summaryPilot && !event.liveTranscript &&
+    !event.report && !event.reportId && !event.delegationIntro && !event.is_error &&
+    !!classifyAnswer(event)?.final;
+}
+
 export function cleanMessage(db: Database, event: any, message: ChatMessage | null, cursor?: number) {
   if (event.type === 'owner_response_status' && event.failed && event.clientMessageIds?.length)
     return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
@@ -384,10 +392,11 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
           files:message.files.map(file=>file.caption ? {...file,caption:ownerReplyText(file.caption)} : file)};
       if (!ownerReplyText(message.text)) return null;
       if (event.type === 'owner_reply' && event.replySource === 'tool') break;
-      // Before replySource, only registered owner_reply events can represent a tool reply.
-      if (event.type !== 'owner_reply' || event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
-          WHERE through_cursor >= ? AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
-          .get(cursor, SECRETARY_ID, cursor)) return null;
+      if (!cursor || event.replySource !== undefined ||
+          !db.query('SELECT 1 FROM chat_replies WHERE session_id=? AND cursor=?').get(SECRETARY_ID,cursor)) return null;
+      // Before replySource only registered owner_reply events were trusted.
+      const legacy = db.query('SELECT 1 FROM owner_chat_migration WHERE through_cursor >= ?').get(cursor);
+      if (legacy ? event.type !== 'owner_reply' : !standardFinal(event)) return null;
       break;
     case 'error':
       if (!message.clientMessageIds?.length) return null;

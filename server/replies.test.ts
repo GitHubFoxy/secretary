@@ -127,20 +127,21 @@ test('чистая лента: подтверждение до смены реж
   } finally {db.close();}
 });
 
-test('смена режима скрывает недавний автофинал в счётчиках, WS и истории уведомлений',async()=>{
+test('смена режима сохраняет подтверждённый финал в счётчиках, WS и истории уведомлений',async()=>{
   const {db,mode,add}=fixture();
   try {
     const cursor=add({type:'result',result:'обычный'});
     expect(unreadCounts(db).counts).toEqual({1:1});
     mode(true);
-    expect(unreadCounts(db).counts).toEqual({});
-    expect(replies(db,0).items).toEqual([]);
+    const item={cursor,text:'обычный',confirmed:true};
+    expect(unreadCounts(db).counts).toEqual({1:1});
+    expect(replies(db,0).items).toEqual([item]);
     const sent:object[]=[];
     await publishUnread(db,{type:'secretary_reply',cursor,text:'обычный'},msg=>sent.push(msg),performance.now()-1000);
-    expect(sent).toEqual([]);
+    expect(sent).toEqual([{type:'secretary_reply',...item}]);
     mode(false);
     expect(unreadCounts(db).counts).toEqual({1:1});
-    expect(replies(db,0).items).toEqual([{cursor,text:'обычный'}]);
+    expect(replies(db,0).items).toEqual([item]);
   }finally{db.close();}
 });
 
@@ -177,15 +178,16 @@ test('после выхода из чистого режима старые сл
   } finally {db.close()}
 });
 
-test('обычный ответ до смены режима регистрируется без уведомления в чистой ленте',()=>{
+test('обычный ответ до смены режима даёт одно уведомление в чистой ленте',()=>{
   const {db,mode}=fixture();
   try {
     const cursor=writeEvent(db,1,{type:'result',result:'Ответ'});
     mode(true);
     expect(confirmReply(db,{cursor,sessionId:1,seen:false,standardTurn:true})).toHaveLength(1);
-    expect(unreadReply(db,cursor)).toBeNull();
+    const item={cursor,text:'Ответ',confirmed:true};
+    expect(unreadReply(db,cursor)).toEqual(item);
     mode(false);
-    expect(unreadReply(db,cursor)).toEqual({cursor,text:'Ответ'});
+    expect(unreadReply(db,cursor)).toEqual(item);
   } finally {db.close();}
 });
 

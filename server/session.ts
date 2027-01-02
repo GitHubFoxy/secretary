@@ -1617,7 +1617,11 @@ export class Session {
           if (terminal) turn.inbox.seal();
           if (codexEnd) codexFinal = false;
           const answer = classifyAnswer(event);
-          const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()) || repeatedIntro(turn, answer.text));
+          // A public progress update belongs to Raw even if this turn uses reply_to_user.
+          const commentary = event.method === 'item/completed' && event.params?.item?.type === 'agentMessage' &&
+            event.params.item.phase === 'commentary' && !event.parent_tool_use_id && !event.service &&
+            !event.report && !event.reportId && !event.voice && !event.callId && !!this.ownerTurn();
+          const internal = answer && ((turn.replies && !commentary) || (compact && experimentalMode) || sent.has(answer.text.trim()) || repeatedIntro(turn, answer.text));
           if (internal && !answer.error) event = { ...event, internalAnswer: true };
           const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
           if (terminal && failed) terminalFailure = true;

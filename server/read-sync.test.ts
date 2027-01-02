@@ -22,10 +22,14 @@ test('два устройства разделяют прочтение, пос�
   async function start() {
     const child = Bun.spawn([process.execPath, '-e', `
       import { adapters } from ${JSON.stringify(join(import.meta.dir, 'adapters.ts'))};
-      adapters.claude = async options => {
+      adapters.claude = async (options,text) => {
         options.onSessionId('test');
         options.onDispatching();
         options.onAccepted();
+        if (text.includes('следующий')) {
+          await Bun.write('accepted','');
+          while (!await Bun.file('complete').exists()) await Bun.sleep(10);
+        }
         options.onEvent({type:'result', result:'ответ'});
         return true;
       };
@@ -83,7 +87,7 @@ test('два устройства разделяют прочтение, пос�
     b.send(ack);
     await b.next('reply');
     // Both sockets are connected, but neither acknowledged the visible area.
-    expect(await b.next('secretary_reply')).toEqual({type:'secretary_reply', cursor:main, text:'ответ'});
+    expect(await b.next('secretary_reply')).toEqual({type:'secretary_reply', cursor:main, confirmed:true, text:'ответ'});
     const diagnostic={type:'notificationDiagnostic',replyHost,id:1,cursor:main,device:'android',reason:'shown'};
     for (const bad of [{id:2},{cursor:first},{replyHost:'other'},{device:'unknown'},{reason:'PRIVATE_MESSAGE'}]) {
       b.send({...diagnostic,...bad});
@@ -113,8 +117,18 @@ test('два устройства разделяют прочтение, пос�
     // The phone asks for catch-up while the browser is rendering this answer.
     a.send({type:'send', id:1, text:'следующий'});
     await a.next('reply');
+    while (!await Bun.file(join(home,'accepted')).exists()) await Bun.sleep(10);
+    b.send({type:'setExperimentalMode', enabled:true});
+    await b.next('reply');
+    for (const client of [a,b]) expect(await client.next('experimentalMode')).toMatchObject({enabled:true});
+    await counts({2:1});
+    await Bun.write(join(home,'complete'),'');
     await counts({1:1,2:1});
     const visible = a.events.filter(e=>e.message?.kind==='agent').at(-1).message.cursor;
+    for (const client of [a,b]) {
+      const finals = client.events.filter(e=>e.message?.kind==='agent' && e.message.cursor>main);
+      expect(finals.map(e=>e.message)).toMatchObject([{cursor:visible,text:'ответ',cleanVisible:true}]);
+    }
     b.send({type:'replies',after:main});
     await Bun.sleep(50);
     a.send({type:'replySeen',cursor:visible,sessionId:1,replyHost});
