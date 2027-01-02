@@ -6342,10 +6342,15 @@ async function queuedUpdate() {
   const restored=setup(db);
   verifyUpdate(db,ticket,sha);
   const target=restored.sessions.get(worker.id);
-  spyOn(target,'enqueueAssignment').mockImplementation((_mode,text,parent,commit)=>{
-    target.queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},route:ReportRoute.Secretary,commit});
+  spyOn(target,'enqueueAssignment').mockImplementation((_mode,text,parent,claim)=>{
+    target.queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},route:ReportRoute.Secretary,...claim});
   });
-  reconcileAssignments(restored.sessions);
+  db.run(`CREATE TEMP TRIGGER require_protected_resume BEFORE INSERT ON pending_messages
+    WHEN NEW.launch_failures != -3 OR json_extract(NEW.images,'$.updateFailures') IS NOT 0
+      OR json_extract(NEW.images,'$.updateTicket') IS NULL
+    BEGIN SELECT RAISE(ABORT,'Продолжение без защиты от отката'); END`);
+  try { reconcileAssignments(restored.sessions); }
+  finally { db.run('DROP TRIGGER require_protected_resume'); }
   return {db,target,sha,ticket};
 }
 

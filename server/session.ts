@@ -1085,10 +1085,10 @@ export class Session {
     this.startOrInterrupt(false);
   }
 
-  enqueueAssignment(mode:'check'|'continue',text:string,parent:number,commit:(id:number)=>void) {
+  enqueueAssignment(mode:'check'|'continue',text:string,parent:number,claim:{commit:(id:number)=>void;updateTicket?:string}) {
     this.requireAccess();
     if(this.turn || this.stopped || this.deleted || this.queue.length) throw Error('Сессия занята');
-    this.queue.add(text,[],false,false,undefined,[],{system:mode==='check',route:ReportRoute.Secretary,origin:{kind:'resume',parent},commit});
+    this.queue.add(text,[],false,false,undefined,[],{system:mode==='check',route:ReportRoute.Secretary,origin:{kind:'resume',parent},...claim});
     this.startOrInterrupt(false);
   }
 

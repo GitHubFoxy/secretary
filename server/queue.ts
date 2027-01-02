@@ -284,22 +284,20 @@ export class MessageQueue {
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
-  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { jobUntil, origin, isolated, ownerPriority, ownerInput, route = ReportRoute.Parent, plainMessage, mode, system = false, callReport = false, commit, clientMessageId, callId }: { jobUntil?: number; origin?: Origin; isolated?: boolean; ownerPriority?: boolean; ownerInput?: boolean; route?: ReportRoute; plainMessage?: boolean; mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
+  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { jobUntil, origin, isolated, ownerPriority, ownerInput, route = ReportRoute.Parent, plainMessage, mode, system = false, callReport = false, commit, updateTicket, clientMessageId, callId }: { jobUntil?: number; origin?: Origin; isolated?: boolean; ownerPriority?: boolean; ownerInput?: boolean; route?: ReportRoute; plainMessage?: boolean; mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; updateTicket?: string; clientMessageId?: string } = {}) {
     const receivedAt = Date.now();
     // A previous Host discards isolated inputs at startup. It cannot safely run a protected continuation.
     let assignmentTask:number|undefined;
     const saved = this.db.transaction(() => {
       ({assignmentTask,origin}=assignmentOrigin(this.db,this.sessionId,origin,mode==='steer'));
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, ?)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
+        updateTicket, updateFailures:updateTicket ? 0 : undefined,
         images, files, jobUntil, receivedAt, assignmentTask, isolated:assignmentTask ? true : isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
         privateRoute: route === ReportRoute.PrivateWorker || route === ReportRoute.PrivateExecutor ? route : undefined,
         ownerRoute: route === ReportRoute.Owner, delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
-      }), voice ? 1 : 0);
+      }), voice ? 1 : 0, updateTicket ? needsAction : 0);
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));
-      if (origin?.kind==='resume') this.db.run(`UPDATE pending_messages SET launch_failures=?,
-        images=json_set(images,'$.updateFailures',0) WHERE id=? AND json_extract(images,'$.updateTicket') IS NOT NULL`,
-        [needsAction,Number(row.lastInsertRowid)]);
       if (clientMessageId) enqueueVoice(this.db, this.sessionId, clientMessageId);
       return row;
     })();
