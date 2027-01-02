@@ -1324,6 +1324,7 @@
     if (current?.id !== selected || current?.status !== 'running' || !current.interruptTarget || !connected) return;
     const id = selected, requestId = crypto.randomUUID(), interruptTarget = current.interruptTarget;
     if (!interruptFeedback.start(id, requestId)) return;
+    scrollRequest = null;
     speech.stop();
     try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId, interruptTarget})).accepted); }
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }

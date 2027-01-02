@@ -60,6 +60,9 @@ jobs:
           cp web/browser-tests/unread-counts.cjs "$RUNNER_TEMP/header/"
           mkdir -p "$RUNNER_TEMP/header-shots/unread"
           CHROMIUM="$(command -v google-chrome)" SHOTS="$RUNNER_TEMP/header-shots/unread" node "$RUNNER_TEMP/header/unread-counts.cjs" "$RUNNER_TEMP/header-build"
+          cp web/browser-tests/send-scroll.cjs "$RUNNER_TEMP/header/"
+          mkdir -p "$RUNNER_TEMP/header-shots/scroll"
+          CHROMIUM="$(command -v google-chrome)" SHOTS="$RUNNER_TEMP/header-shots/scroll" node "$RUNNER_TEMP/header/send-scroll.cjs" "$RUNNER_TEMP/header-build"
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'pull_request'
         with:
