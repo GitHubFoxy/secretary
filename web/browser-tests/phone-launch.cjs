@@ -69,7 +69,7 @@ const path = require('node:path');
       assert.equal(await page.evaluate(()=>window.scans||0),0);
       await page.getByLabel('Список сессий').click();
       await page.getByTitle('Настройки',{exact:true}).click();
-      await page.getByText('Управление телефоном',{exact:true}).click();
+      await page.locator('button[data-screen=phone]').click();
       await page.getByRole('button',{name:'Прочитать меню с экрана'}).waitFor({timeout:5000});
       assert.equal(requests.length,1);
       console.log('Android bridge: article sent once, explicit controls available');
@@ -78,7 +78,7 @@ const path = require('node:path');
     await page.locator('#message').fill('посмотри цены');
     await page.getByLabel('Список сессий').click();
     await page.getByTitle('Настройки',{exact:true}).click();
-    await page.getByText('Управление телефоном',{exact:true}).click();
+    await page.locator('button[data-screen=phone]').click();
     if (frames) {
       await page.getByText('Показать меню модели').click();
       await page.getByRole('textbox',{name:'Просьба'}).waitFor();
