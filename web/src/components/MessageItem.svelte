@@ -1,4 +1,6 @@
 <script>
+  import NoticeChat from './NoticeChat.svelte';
+  import {noticeChatId} from '../notice-chat.js';
   import PhotoAlbum from './PhotoAlbum.svelte';
   import { albumAttachments, ownerAttachments, seriesPhotos } from '../photo-albums.js';
   import { fileUrl, isHtml, isMarkdown } from '../attachment.js';
@@ -223,11 +225,14 @@
       {/if}
     </div>
   {:else if m.kind === 'artifact'}
-    <button class="flex w-full max-w-md items-center gap-3 rounded-2xl border border-neutral-700 bg-neutral-900 p-4 text-left hover:bg-neutral-800" onclick={()=>openArtifact(m.id)}>
-      <span class="rounded-lg bg-neutral-800 p-3 font-mono text-emerald-300">&lt;/&gt;</span>
-      <span class="min-w-0 flex-1"><strong class="block truncate">{m.title}</strong><small class="text-neutral-400">Приватный HTML · Версия {m.version}</small></span>
-      <span>Открыть</span>
-    </button>
+    <div class="w-full max-w-md">
+      <button class="flex w-full max-w-md items-center gap-3 rounded-2xl border border-neutral-700 bg-neutral-900 p-4 text-left hover:bg-neutral-800" onclick={()=>openArtifact(m.id)}>
+        <span class="rounded-lg bg-neutral-800 p-3 font-mono text-emerald-300">&lt;/&gt;</span>
+        <span class="min-w-0 flex-1"><strong class="block break-words" class:truncate={!noticeChatId(m.title)}>{m.title}</strong><small class="text-neutral-400">Приватный HTML · Версия {m.version}</small></span>
+        <span>Открыть</span>
+      </button>
+      <NoticeChat text={m.title} {onselect} />
+    </div>
   {:else if m.kind === 'visual'}
     <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
@@ -285,6 +290,9 @@
             {/if}
           {/each}
           {#if m.text}<Markdown text={m.text} />{/if}
+          {#if sessionId === 1 && m.kind === 'agent' && !m.progress && !m.report}
+            <NoticeChat text={m.text} {onselect} />
+          {/if}
         </div>
         {#if m.kind === 'agent' && !m.progress && m.cursor}<Receipt onmemory={remember} {loadDiagnostics} message={m} />{/if}
       </div>
