@@ -492,7 +492,7 @@
     onRestored:items => { restoredChecks = items; },
     confirmRequest:(id,key) => connection.confirmSend(id,key),
     recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
-    uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: connection.request, fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+    uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (...args) => connection.request(...args), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
