@@ -3,9 +3,9 @@ const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 (async()=>{
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  const browser = await chromium.launch({chromiumSandbox:true, executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
   try {
-    const page = await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block',hasTouch:true});
+    const page = await browser.newPage({viewport:{width:360,height:844},serviceWorkers:'block',hasTouch:true});
     const requests = [];
     const frames = !!process.argv[5];
     let registrations = 0;
@@ -19,7 +19,12 @@ const path = require('node:path');
       const emit = event=>socket.send(JSON.stringify(event));
       socket.onMessage(data=>{
         const msg=JSON.parse(data);
-        if (msg.type==='send') requests.push(msg);
+        if (msg.type==='send') {
+          requests.push(msg);
+          if (process.env.CHAT_ONLY) emit({type:'message',sessionId:msg.id,message:{
+            kind:'user',text:msg.text,clientMessageId:msg.clientMessageId,cursor:requests.length
+          }});
+        }
         const grant=msg.type==='androidState' && msg.installed ? {registration:'test-'+ ++registrations} : {};
         emit({type:'reply',requestId:msg.requestId,messages:[],queue:[],...grant});
       });
@@ -42,10 +47,38 @@ const path = require('node:path');
         }};
     },frames);
     await page.goto('http://localhost/');
+    if (process.env.CHAT_ONLY) {
+      const field = page.locator('#message:not(:disabled)');
+      const article = 'Статья об агентах. Управление задачами.\n\n' +
+        'Проверь учебный пример. '.repeat(160) + '\n\nПосмотри цены Rostic’s на телефоне.';
+      await field.fill(article);
+      await page.getByRole('button',{name:'Отправить',exact:true}).click();
+      const row = page.locator('[data-message]').filter({hasText:'Статья об агентах.'});
+      await row.waitFor({timeout:5000});
+      await page.waitForTimeout(500);
+      assert.equal(requests.length,1);
+      assert.equal(requests[0].text,article);
+      assert.equal(requests[0].id,1);
+      assert.equal(await row.count(),1);
+      assert.equal(await row.getAttribute('data-message'),requests[0].clientMessageId);
+      assert.ok(requests[0].clientMessageId);
+      assert.equal(requests[0].androidRegistration,undefined);
+      assert.equal(registrations,0);
+      assert.equal(await field.inputValue(),'');
+      assert.equal(await page.getByText('Управление телефоном',{exact:true}).count(),0);
+      assert.equal(await page.evaluate(()=>window.scans||0),0);
+      await page.getByLabel('Список сессий').click();
+      await page.getByTitle('Настройки',{exact:true}).click();
+      await page.locator('button[data-screen=phone]').click();
+      await page.getByRole('button',{name:'Прочитать меню с экрана'}).waitFor({timeout:5000});
+      assert.equal(requests.length,1);
+      console.log('Android bridge: article sent once, explicit controls available');
+      return;
+    }
     await page.locator('#message').fill('посмотри цены');
     await page.getByLabel('Список сессий').click();
     await page.getByTitle('Настройки',{exact:true}).click();
-    await page.getByText('Управление телефоном',{exact:true}).click();
+    await page.locator('button[data-screen=phone]').click();
     if (frames) {
       await page.getByText('Показать меню модели').click();
       await page.getByRole('textbox',{name:'Просьба'}).waitFor();
