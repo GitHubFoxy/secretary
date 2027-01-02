@@ -107,6 +107,25 @@ function knowledgeInput(text:string) {
 }
 type AndroidGrant = ((turn:AbortSignal | undefined) => void) & {frames?:boolean};
 
+type SendOptions = {
+  immediate?: boolean;
+  voice?: boolean;
+  speechTarget?: (message: object) => void;
+  inputFiles?: unknown;
+  clientMessageId?: unknown;
+  callId?: string;
+  resetContext?: boolean;
+  ownerInput?: boolean | 'dictation' | {
+    draftId?: string; steer?: boolean; idempotent?: boolean;
+    androidRegistration?: unknown; peer?: import('./owner-memory').Peer;
+  };
+  delegated?: boolean;
+  mode?: DeliveryMode | 'auto';
+  independentVoice?: boolean;
+  parent?: Assignment;
+  creation?: Creation;
+};
+
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
 
@@ -629,7 +648,7 @@ export class Session {
   }
 
   sendLegacy(text:string, immediate = false, parent?:Assignment) {
-    return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, undefined, false, parent);
+    return this.send(text, undefined, { immediate, inputFiles: [], parent });
   }
 
   clientReceipt(clientMessageId: string) {
@@ -740,12 +759,15 @@ export class Session {
     this.requireAccess();
     const creation = typeof identity === 'object' ? identity : undefined;
     const clientMessageId = typeof identity === 'string' ? identity : creation?.key;
-    const queueId = this.send(text, undefined, mode === 'interrupt', false, returnVoice && Object.assign(()=>{},{localReply:returnVoice}), undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent, creation);
+    const queueId = this.send(text, undefined, { immediate: mode === 'interrupt', speechTarget: returnVoice && Object.assign(()=>{},{localReply:returnVoice}), clientMessageId, delegated, mode, independentVoice, parent, creation });
     if (!queueId) throw new Error('Старая квитанция не содержит номера сообщения');
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; idempotent?:boolean; androidRegistration?:unknown; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode | 'auto', independentVoice = false, parent?:Assignment, creation?: Creation) {
+  send(text: unknown, input?: unknown, {
+    immediate = false, voice = false, speechTarget, inputFiles, clientMessageId, callId,
+    resetContext = false, ownerInput = false, delegated = false, mode, independentVoice = false, parent, creation,
+  }: SendOptions = {}) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -1036,7 +1058,7 @@ export class Session {
   }
 
   sendReplacement(text: string, messageId: string) {
-    this.send(text, [], false, false, undefined, [], messageId, undefined, true);
+    this.send(text, [], { inputFiles: [], clientMessageId: messageId, resetContext: true });
   }
 
   // No signal or queue notification may escape before the whole tree is committed.
@@ -1085,10 +1107,10 @@ export class Session {
     this.startOrInterrupt(false);
   }
 
-  enqueueAssignment(mode:'check'|'continue',text:string,parent:number,commit:(id:number)=>void) {
+  enqueueAssignment(mode:'check'|'continue',text:string,parent:number,claim:{commit:(id:number)=>void;updateTicket?:string}) {
     this.requireAccess();
     if(this.turn || this.stopped || this.deleted || this.queue.length) throw Error('Сессия занята');
-    this.queue.add(text,[],false,false,undefined,[],{system:mode==='check',route:ReportRoute.Secretary,origin:{kind:'resume',parent},commit});
+    this.queue.add(text,[],false,false,undefined,[],{system:mode==='check',route:ReportRoute.Secretary,origin:{kind:'resume',parent},...claim});
     this.startOrInterrupt(false);
   }
 

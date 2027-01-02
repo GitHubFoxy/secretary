@@ -1270,9 +1270,7 @@
         if (item.images?.length) {
           const sent = {images:item.images, text, immediate:false, draftId:item.draftId};
           try {
-            return await delivery.prepareAttachments(sent, () => {
-              update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
-            }, cancelled, signal);
+            return await delivery.prepareAttachments(sent, update, cancelled, signal);
           } catch (error) {
             update({images:sent.images});
             throw error;

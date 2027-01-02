@@ -37,7 +37,7 @@ test('Codex завершился до открытия steer: уточнение
   const session = sessions.get(1);
   const key = crypto.randomUUID();
   session.send('FAST');
-  session.send('уточнение', [], false, false, undefined, [], key, undefined, false, { steer: true });
+  session.send('уточнение', [], { inputFiles: [], clientMessageId: key, ownerInput: { steer: true } });
   await until(() => session.events().filter(e => e.type === 'user').length === 2);
   await until(() => session.info.status === 'idle' && session.queue.length === 0);
   expect(session.events().filter(e => ['cancelled', 'delivery_uncertain'].includes(e.type))).toEqual([]);
@@ -83,13 +83,13 @@ for (const scenario of ['Secretary','Specialist','delegated']) {
     const wire = () => existsSync(log) ? readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)) : [];
     const photo = {type:'image/png',data:'iVBORw0KGgo='};
     const keys = Array.from({length:4},()=>crypto.randomUUID());
-    const owner = (i:number) => s.send('O'+i,i===2?[photo]:[],false,false,undefined,[],keys[i-1],undefined,false,{steer:true});
+    const owner = (i:number) => s.send('O'+i, i===2?[photo]:[], { inputFiles: [], clientMessageId: keys[i-1], ownerInput: {steer:true} });
     const task = (i:number) => s.sendDelegated('M'+i,'steer',crypto.randomUUID(),!main);
     try {
       if (delegated) sessions.sendToSpecialist(s.id,'LONG',{delegated:true});
-      else s.send('LONG',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+      else s.send('LONG', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
       const gate = scenario === 'Specialist'
-        ? s.send('gate',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{})!
+        ? s.send('gate', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} })!
         : s.enqueueReport('gate').id;
       await until(()=>wire().length===2);
       s.enqueueReport('R1');
@@ -145,12 +145,12 @@ test('обрыв Codex до ACK фото не повторяет его и не 
   sessions.load(folder);
   const s = sessions.get(1);
   const key = crypto.randomUUID();
-  const photo = () => s.send('EOF',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],key,undefined,false,{});
+  const photo = () => s.send('EOF', [{type:'image/png',data:'iVBORw0KGgo='}], { inputFiles: [], clientMessageId: key, ownerInput: {} });
   s.send('LONG');
   s.enqueueReport('R1');
   s.sendDelegated('M1','steer');
   photo();
-  s.send('O2',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('O2', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   await until(()=>s.info.status==='idle' && !s.queue.length,15000);
   expect(s.clientReceipt(key).delivery).toBe('uncertain');
   photo();
@@ -182,7 +182,7 @@ test('четыре личных ответа Specialist остаются у вл
   const markers=['PRIVATE-1','PRIVATE-2','PRIVATE-3','PRIVATE-4'];
   const idle=()=>s.info.status==='idle' && !s.queue.length && sessions.get(1).info.status==='idle';
   for (const text of markers) {
-    s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    s.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     await until(idle);
   }
   sessions.sendToSpecialist(s.id,'TASK-ONLY',{delegated:true});

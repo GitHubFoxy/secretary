@@ -61,7 +61,7 @@ async function trial(text:string,scenario:string,virtual:boolean){
     sessions.load(root);
     sessions.setFastMode(true);
     const id=crypto.randomUUID();
-    const send=()=>sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+    const send=()=>sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer} });
     const start=performance.now();
     send();
     const end=await done.promise;

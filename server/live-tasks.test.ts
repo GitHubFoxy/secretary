@@ -123,7 +123,7 @@ test('отчёты Worker и Specialist остаются в чате и конт
   const { db, live, sessions, calls, events, folder } = setup();
   const parent = sessions.get(1);
   const target = Object.assign(() => {}, {signal: new AbortController().signal});
-  parent.send('реплика', [], false, true, target, [], crypto.randomUUID(), crypto.randomUUID());
+  parent.send('реплика', [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: crypto.randomUUID(), callId: crypto.randomUUID() });
   expect(events).toContain('speech_start');
 
   const { task } = await live.run('start', 0, 'проверка', 'a');

@@ -139,7 +139,7 @@ for(const route of ['chat-realtime','chat-local'] as const){
     expect([f.heavy,f.prompts,f.tts]).toEqual([[],[],[]]);
     const next=await f.say('Почему небо голубое?');
     expect(f.heavy).toHaveLength(1);
-    expect(f.heavy[0][6]).toBe(next);
+    expect(f.heavy[0][2].clientMessageId).toBe(next);
     expect(f.sent.some(e=>e.type==='response.create')).toBe(false);
     expect([f.prompts,f.tts]).toEqual([[],[]]);
     expect(f.finals.map(x=>x[1])).toEqual([id,next]);
@@ -337,7 +337,7 @@ test('Голосовой чат через Realtime отбрасывает фи�
 test('Перебитый обычный ответ не начинает озвучку в следующем быстром ходе',async()=>{
   const f=await start('chat-realtime');
   await f.say('Как дела?');
-  const late=f.heavy[0][4].localReply;
+  const late=f.heavy[0][2].speechTarget.localReply;
   const id=f.begin();
   late('Устаревший ответ');
   f.stream.commit(id);
@@ -437,7 +437,7 @@ test('Прерванное действие отделяет контекст с
   const next=await f.say('Откуда ты это знаешь?');
   expect(f.actions[0].signal.aborted).toBe(true);
   expect(f.heavy).toHaveLength(1);
-  expect(f.heavy[0][6]).toBe(next);
+  expect(f.heavy[0][2].clientMessageId).toBe(next);
   expect(f.events.filter(e=>e.kind==='secretaryStart')).toHaveLength(1);
 });
 
@@ -488,7 +488,7 @@ for(const route of ['cascade','pag'] as const){
     await f.stream.decision(accept);
     await expect(f.stream.decision(accept)).rejects.toThrow();
     expect(f.heavy).toHaveLength(1);
-    expect(f.heavy[0][6]).toBe(id);
+    expect(f.heavy[0][2].clientMessageId).toBe(id);
     expect(f.tts).toEqual(['out/marin/Общий ответ']);
     expect([f.finals,f.actions,f.spoken]).toEqual([[],[],[]]);
   });

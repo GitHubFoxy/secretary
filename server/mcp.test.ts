@@ -89,7 +89,7 @@ test('knowledge_publish через HTTP MCP передаёт Host исходны
   knowledge.grantKnowledge(db,specialist.id,args.key,'UTC',[question]);
   expect(await publish()).toEqual({isError:false,data:{revision:1}});
   sessions.setFastMode(true);
-  sessions.get(1).send(question,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  sessions.get(1).send(question, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   expect(chatPage(db,1).messages.at(-1)?.text).toContain('Встреча в 15 часов.');
   knowledge.revokeKnowledge(db,specialist.id,args.key);
   expect((await publish()).isError).toBe(true);
@@ -487,7 +487,7 @@ test('commitments: reply_to_user перед NO_REPLY остаётся ответ
   const {db,sessions,server,calls,callTool} = setup();
   servers.push(server);
   sessions.setExperimentalMode(true);
-  sessions.get(1).send('Что сделано?',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  sessions.get(1).send('Что сделано?', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   await callTool(1,'reply_to_user',{text:'Готово'});
   calls[0].answer('NO_REPLY');
@@ -502,7 +502,7 @@ test('commitments: HTTP MCP → Specialist → Worker → возврат в #1, 
   const {sessions,server,calls,callTool} = setup();
   servers.push(server);
   const owner = sessions.get(1);
-  const ask = (text:string) => owner.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  const ask = (text:string) => owner.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   const first = ask('Проверь пульсацию и выложи');
   calls[0].start();
   const send = {name:'UI',folder:'/tmp/p',message:'Проверь фон',mode:'follow_up',clientMessageId:crypto.randomUUID()};
@@ -542,7 +542,7 @@ test('commitments: уточнение принято до send, отказ и п
   const {sessions,server,calls,callTool} = setup();
   servers.push(server);
   const owner = sessions.get(1);
-  const send = (text:string,id=crypto.randomUUID()) => owner.send(text,[],false,false,undefined,[],id,undefined,false,{steer:true});
+  const send = (text:string,id=crypto.randomUUID()) => owner.send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {steer:true} });
   const first = send('Шапка');
   calls[0].start();
   calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return 'accepted'});
@@ -566,7 +566,7 @@ test('commitments: отказ журнала при завершении не о
   const {db,sessions,server,calls} = setup();
   servers.push(server);
   const owner = sessions.get(1);
-  owner.send('Фон',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  owner.send('Фон', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   db.run("CREATE TRIGGER broken BEFORE UPDATE OF result ON request_steps BEGIN SELECT RAISE(ABORT,'disk'); END");
   owner.send('Дальше');
@@ -583,7 +583,7 @@ test('commitments: обещание, длинная просьба, провер
   servers.push(server);
   const {weekly} = await import('./commitments');
   const ask = async (text:string, answer='Ответ') => {
-    const id = sessions.get(1).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    const id = sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     calls.at(-1)!.start();
     calls.at(-1)!.answer(answer);
     await flush();
@@ -610,10 +610,10 @@ test('commitments: #485 лимит после ACK переживает рест�
   try {
     const a = setup(undefined,undefined,undefined,undefined,[],undefined,file);
     servers.push(a.server);
-    const id = a.sessions.get(1).send('Проверить #485',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    const id = a.sessions.get(1).send('Проверить #485', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     a.calls[0].start();
     a.calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return 'accepted'});
-    const correction = a.sessions.get(1).send('Только на стенде',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+    const correction = a.sessions.get(1).send('Только на стенде', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
     await flush();
     const error = {codexErrorInfo:'usageLimitExceeded', resetsAt:Math.floor(Date.now()/1000)+3600};
     a.calls[0].options.onEvent({method:'error', params:{willRetry:false,error}});
@@ -637,7 +637,7 @@ test('commitments: #543, потерянный ACK, отмена и повтор�
   servers.push(server);
   const {weekly} = await import('./commitments');
   const owner = sessions.get(1);
-  const ask = (text:string,steer=false) => owner.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer});
+  const ask = (text:string,steer=false) => owner.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer} });
   ask('Проверь #543');
   calls[0].start();
   const cancel = ask('PRIVATE_CANCEL');
@@ -671,13 +671,13 @@ test('commitments: рестарт между отправкой и ACK оста�
     servers.push(a.server);
     const uuid = crypto.randomUUID();
     const text = 'Не запускать повторно';
-    a.sessions.get(1).send(text,[],false,false,undefined,[],uuid,undefined,false,{});
+    a.sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: uuid, ownerInput: {} });
     a.calls[0].options.onDispatching();
     expect(weekly(a.db,0).steps[0].state).toBe('dispatching');
     a.db.close();
     const b = setup(undefined,undefined,undefined,undefined,[],undefined,file);
     servers.push(b.server);
-    b.sessions.get(1).send(text,[],false,false,undefined,[],uuid,undefined,false,{});
+    b.sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: uuid, ownerInput: {} });
     await flush();
     expect(b.calls).toHaveLength(0);
     expect(weekly(b.db,0).steps).toMatchObject([{state:'unknown',text:null}]);
@@ -887,7 +887,7 @@ async function phone(playback?: Promise<void>, cameraFrame?: (owner:(message:obj
   const parent = env.sessions.get(1);
   voice.start(cmd, socket);
   function say(key = crypto.randomUUID(), text = 'просьба') {
-    parent.send(text, [], false, true, voice.target(cmd, socket), [], key, cmd.callId, false, true);
+    parent.send(text, [], { voice: true, speechTarget: voice.target(cmd, socket), inputFiles: [], clientMessageId: key, callId: cmd.callId, ownerInput: true });
     return env.calls.at(-1)!;
   }
   return {...env, root, audio, starts, speech, cmd, voice, socket, say, parent,
@@ -907,7 +907,7 @@ for (const live of [true,false]) test('MCP: причина блокировки 
   const {sessions,calls,db,callTool,server}=setup();
   servers.push(server);
   const main=sessions.get(1);
-  main.send('Проверь доступ',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  main.send('Проверь доступ', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   calls[0].start();
   const root=main.requestSource;
   const specialist=(await callTool(1,'send',{name:'Проект',folder:'/tmp',message:'Проверка',
@@ -1103,7 +1103,7 @@ test('перезапуск при отмене не возобновляет Spe
   restored.resumePending();
   expect(restored.get(taskId).info.status).toBe('stopped');
   expect(() => calls.start(p.cmd, p.socket)).toThrow();
-  restored.get(1).send('просьба', [], false, true, undefined, [], key, p.cmd.callId);
+  restored.get(1).send('просьба', [], { voice: true, inputFiles: [], clientMessageId: key, callId: p.cmd.callId });
   expect(launched).toEqual([]);
 });
 
@@ -1211,7 +1211,7 @@ test('для call_task нужны UUID исходной реплики и сво
   expect((await p.task(startTask)).isError).toBe(true);
   p.calls[0].answer('ок');
   await flush();
-  p.parent.send('без UUID', [], false, true, p.voice.target(p.cmd, p.socket), [], undefined, p.cmd.callId);
+  p.parent.send('без UUID', [], { voice: true, speechTarget: p.voice.target(p.cmd, p.socket), inputFiles: [], callId: p.cmd.callId });
   p.calls[1].start();
   expect((await p.task(startTask)).isError).toBe(true);
   p.calls[1].answer('ок');
@@ -1331,7 +1331,7 @@ test('срочное текстовое сообщение возвращает 
   await using p = await phone();
   const turn = p.say();
   turn.start();
-  p.parent.send('текст', [], true);
+  p.parent.send('текст', [], { immediate: true });
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   turn.end(false);
   await flush();
@@ -2159,7 +2159,7 @@ test('личные дела доступны CLI принятого хода #1,
   const request=async(key:string)=> (await fetch(local.url+'todo',{method:'POST',
     headers:{authorization:'Bearer '+key},body:JSON.stringify({action:'list'})})).status;
   const child=await sessions.create({folder:'/tmp/project',parentId:1,harness:'claude',model:'opus',reasoning:null});
-  const send=(id:number)=>sessions.get(id).send('Личные дела',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  const send=(id:number)=>sessions.get(id).send('Личные дела', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   send(1);
   const key=calls[0].options.todoKey!;
   expect(key).toBeTruthy();
@@ -2290,7 +2290,7 @@ test('просьба через steer во время отчёта разреш�
   calls[0].start();
   const begin = () => callTool(1,'begin_delegation',{text:'Проверю.'});
   expect((await begin()).isError).toBe(true);
-  main.send('проверь',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  main.send('проверь', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   expect((await begin()).isError).toBe(true);
   calls[0].options.onSteer!(async (_, dispatch) => { dispatch(); return 'accepted'; });
   await Bun.sleep(0);
@@ -2808,7 +2808,7 @@ test('read, raw и recall поручения не раскрывают личн�
   servers.push(server);
   const s=await sessions.create({folder:'/tmp',parentId:1,harness:'claude',model:'test',reasoning:null});
   s.emit({type:'user',message:{role:'user',content:'PRIVATELEGACY'}});
-  s.send('PRIVATEINPUT',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('PRIVATEINPUT', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   s.showFiles([], 'PRIVATEFILE');
   calls[0].answer('PRIVATEANSWER');
@@ -2834,7 +2834,7 @@ test('preview_html скрывает личный документ в поруч�
     const s=await sessions.create({folder:root,parentId:1,harness:'claude',model:'test',reasoning:null});
     const path=join(root,'source.html');
     await writeFile(path,'<p>PRIVATE</p>');
-    s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    s.send('PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     calls[0].start();
     const {id}=s.previewHtml(root,{action:'create',title:'Private'},path) as {id:string};
     expect(s.previewHtml(root,{action:'list'})).toHaveLength(1);
@@ -2865,7 +2865,7 @@ test('Android v' + protocol + ' доступен только в принято�
   android.register(phone,[target],protocol);
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   const start = () => {
-    main.send('Проверь тестовые купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+    main.send('Проверь тестовые купоны', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:android.registrationFor(phone)} });
     calls.at(-1)!.start();
   };
   expect((await capabilities()).installed).toEqual([]);
@@ -2907,7 +2907,7 @@ for (const end of ['stop','interrupt','finish']) test('Android v' + protocol + '
     else revoked.push(event);
   };
   const {registration} = android.register(phone,[target],protocol)!;
-  main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+  main.send('Проверь купоны', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:android.registrationFor(phone)} });
   calls[0].start();
   const info = await callTool(1,'android_action',{action:'capabilities'});
   expect(info.data.registration).toBe(registration);
@@ -2980,7 +2980,7 @@ test('Android v3 отзывает согласие после первого п�
   const phone = (event:object) => events.push(event);
   const {registration} = android.register(phone,['ru.kfc.kfc_delivery'],3)!;
   const start = () => {
-    main.send('Привет',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+    main.send('Привет', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:android.registrationFor(phone)} });
     calls.at(-1)!.start();
   };
   start();
@@ -3001,7 +3001,7 @@ for (const late of ['до принятия','после принятия']) test
   const events:object[] = [];
   const phone = (event:object) => events.push(event);
   const target = 'ru.kfc.kfc_delivery';
-  const send = () => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+  const send = () => main.send('Проверь купоны', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:android.registrationFor(phone)} });
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   android.register(phone,[target],3);
   send();
@@ -3033,7 +3033,7 @@ test('Android v3 сохраняет согласие до принятого т�
   calls[0].answer('Готово');
   await flush();
   expect(events).toEqual([]);
-  main.send('Открой приложение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+  main.send('Открой приложение', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:android.registrationFor(phone)} });
   calls[1].options.onDispatching();
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   expect(await capabilities()).toMatchObject({available:false,installed:[]});
@@ -3055,7 +3055,7 @@ for (const timing of ['active','late','pending']) test('Android v3 отзыва�
     events.push(event);
     if (event.type === 'android_action') sent.resolve(event.id);
   };
-  const send = (steer = false) => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer,peer:phone,androidRegistration:android.registrationFor(phone)});
+  const send = (steer = false) => main.send('Проверь купоны', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer,peer:phone,androidRegistration:android.registrationFor(phone)} });
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   const register = () => android.register(phone,[target],3)!.registration;
   let registration = timing === 'active' ? register() : '';
@@ -3092,9 +3092,9 @@ test('Android v3 не выдаёт управление уточнению, ко
   const main = sessions.get(1);
   const events:object[] = [];
   const phone = (event:object) => events.push(event);
-  main.send('Первый запрос',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  main.send('Первый запрос', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   calls[0].start();
-  main.send('Уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  main.send('Уточнение', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   const {registration} = android.register(phone,['ru.kfc.kfc_delivery'],3)!;
   calls[0].answer('Готово');
   await flush();
@@ -3111,8 +3111,7 @@ test('Android v3 отзывает доступ при локальном отв�
   const events:object[] = [], cards:object[] = [];
   const phone = (event:object) => events.push(event);
   const {registration} = android.register(phone,['org.example.catalog'],3)!;
-  sessions.get(1).send('Сразу обновляй, запомни это',[],false,false,undefined,[],crypto.randomUUID(),
-    undefined,false,{peer:event => cards.push(event)});
+  sessions.get(1).send('Сразу обновляй, запомни это', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:event => cards.push(event)} });
   expect(cards[0]).toMatchObject({type:'ownerMemory'});
   expect(calls).toHaveLength(0);
   expect(events).toEqual([{type:'android_revoke',registration}]);
@@ -3122,14 +3121,14 @@ test('Android v3 отзывает позднюю регистрацию при �
   const {sessions,android,calls,server} = setup();
   servers.push(server);
   const main = sessions.get(1);
-  main.send('Первый запрос',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  main.send('Первый запрос', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   calls[0].start();
   const events:object[] = [];
   const phone = (event:object) => events.push(event);
   const register = () => android.register(phone,['org.example.catalog'],3)!.registration;
   const registration = register();
   const id = crypto.randomUUID();
-  const urgent = () => main.send('Прерви задачу',[],true,false,undefined,[],id,undefined,false,true);
+  const urgent = () => main.send('Прерви задачу', [], { immediate: true, inputFiles: [], clientMessageId: id, ownerInput: true });
   urgent();
   expect(events).toEqual([{type:'android_revoke',registration}]);
   const next = register();
@@ -3147,8 +3146,7 @@ test('Android v3: два клиента, чужой сокет и MCP без с�
   const info = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   for (const peer of [tab,undefined,phone]) {
     const {registration} = android.register(phone,[target],3)!;
-    main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
-      {peer,androidRegistration:peer === phone ? undefined : registration});
+    main.send('Проверь каталог', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer,androidRegistration:peer === phone ? undefined : registration} });
     calls.at(-1)!.start();
     expect(await info()).toMatchObject({available:false,installed:[]});
     expect((await callTool(1,'android_action',{action:'open',target,registration})).isError).toBe(true);
@@ -3167,7 +3165,7 @@ test('Android v3: два телефона, переподключение до �
   const target = 'org.example.catalog';
   const register = (peer:typeof other) => android.register(peer,[target],3)!.registration;
   const send = (peer:typeof other,androidRegistration:string,id=crypto.randomUUID()) =>
-    main.send('Проверь каталог',[],false,false,undefined,[],id,undefined,false,{peer,androidRegistration,steer:true});
+    main.send('Проверь каталог', [], { inputFiles: [], clientMessageId: id, ownerInput: {peer,androidRegistration,steer:true} });
   const info = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   const old = register(other);
   const lost = crypto.randomUUID();
@@ -3212,8 +3210,7 @@ test('Android v3: сообщение из очереди не получает �
   calls[0].start();
   const phone = (_:object) => {};
   const register = () => android.register(phone,['org.example.catalog'],3)!.registration;
-  main.send('Запрос в очередь',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
-    {peer:phone,androidRegistration:register()});
+  main.send('Запрос в очередь', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:register()} });
   expect(android.registrationFor(phone)).toBeUndefined();
   const next = register();
   calls[0].answer('Первый ответ');
@@ -3235,8 +3232,7 @@ test('Android v3: ожидание выбора модели отзывает р
   const policy = main['switches']!;
   policy.requiresRoute = () => waiting;
   policy.check = async () => ({delay:0});
-  main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
-    {peer:phone,androidRegistration:registration});
+  main.send('Проверь каталог', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:registration} });
   await flush();
   expect(calls).toHaveLength(0);
   expect(android.registrationFor(phone)).toBeUndefined();
@@ -3256,8 +3252,7 @@ for (const protocol of [3,4] as const) test('Android v'+protocol+': диктов
   const events:object[]=[];
   const phone=(event:object)=>events.push(event);
   const {registration}=android.register(phone,protocol===4?[]:['ru.kfc.kfc_delivery'],protocol,protocol===4)!;
-  main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
-    {peer:phone,androidRegistration:registration,steer:true});
+  main.send('Проверь каталог', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:registration,steer:true} });
   calls[0].start();
   const available=async()=> (await callTool(1,'android_action',{action:'capabilities'})).data.available;
   expect(await available()).toBe(true);
@@ -3293,7 +3288,7 @@ test('Android кадры — HTTP MCP возвращает только разр
   };
   const {registration} = android.register(phone,[target],3,false,true)!;
   const ask = (action:string,extra={}) => rpc(1,'tools/call',{name:'android_action',arguments:{action,target,registration,...extra}});
-  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:registration});
+  sessions.get(1).send('Покажи меню', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:phone,androidRegistration:registration} });
   calls[0].start();
   const cap = await callTool(1,'android_action',{action:'capabilities'});
   expect(cap.data.actions).toEqual(['open','screenshot','screenshot_next']);
@@ -3330,7 +3325,7 @@ test('Android кадры — обычный harness не получает дос
   sessions.get(1).configure('claude','test',null);
   const peer = () => {};
   const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
-  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  sessions.get(1).send('Покажи меню', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer,androidRegistration:registration} });
   await flush();
   expect(android.registrationFor(peer)).toBeUndefined();
   expect(calls.length).toBe(0);
@@ -3345,7 +3340,7 @@ for (const mode of [true,false]) test('Кадры меню изолирован�
   const original = main.context.mcpToken;
   const peer = () => {};
   const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
-  main.send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  main.send('Покажи меню', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer,androidRegistration:registration} });
   calls[0].start();
   const token = calls[0].options.mcpToken;
   const marker = Buffer.from('synthetic-menu-no-storage-'.repeat(8)).toString('base64');
@@ -3376,7 +3371,7 @@ test('memory_propose · обрыв WebSocket до вызова инструме�
       message(ws) {
         const peer=(message:object)=>{ ws.send(JSON.stringify(message)); };
         ws.data=peer;
-        sessions.get(1).send('Предложи запись в память',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+        sessions.get(1).send('Предложи запись в память', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer} });
         calls[0].start();
         ws.send('accepted');
       },
@@ -3404,7 +3399,7 @@ test('memory_propose · только текущая явная просьба в
   expect((await rpc(1,'tools/list')).body.result.tools.some((t:any)=>t.name==='memory_propose')).toBe(true);
   const main=sessions.get(1), cards:any[]=[], peer=(m:any)=>cards.push(m);
   const offer=()=>callTool(1,'memory_propose',{text:'Не дублировать отчёты'});
-  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+  const send=(text:string)=>main.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer} });
   send('Расскажи о памяти');
   calls[0].start();
   expect((await offer()).isError).toBe(true);
@@ -3617,7 +3612,7 @@ for (const busy of [false, true]) test(busy
   const {server, sessions, calls, db, callTool} = setup();
   servers.push(server);
   const secretary = sessions.get(1);
-  secretary.send('MAIN', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+  secretary.send('MAIN', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   const root = secretary.requestSource!;
   const count = busy ? 4 : 5;
@@ -3648,8 +3643,7 @@ for (const busy of [false, true]) test(busy
       return 'accepted';
     });
   }
-  const owner = busy ? secretary.send('OWNER-PRIVATE', [], false, false, undefined, [],
-    crypto.randomUUID(), undefined, false, {steer:true}) : root;
+  const owner = busy ? secretary.send('OWNER-PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} }) : root;
   if (busy) await Bun.sleep(0);
   for (let i = 1; i <= count; i++) {
     calls[i].answer('RESULT-'+i);
@@ -3695,7 +3689,7 @@ for (const scenario of ['steer', 'follow_up', 'verified'] as const) test(
       const {sessions, calls, db, callTool} = env;
       const secretary = sessions.get(1);
       const specialist = await sessions.create({folder:dir, parentId:1, harness:'codex', model:'test', reasoning:null});
-      const owner = (text:string) => secretary.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+      const owner = (text:string) => secretary.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
       owner('MAIN');
       calls[0].start();
       const root = secretary.requestSource!;
@@ -3777,7 +3771,7 @@ test('HTTP MCP: заблокированный шаг сообщает прич�
   try {
     const {calls, sessions, db, callTool} = env;
     const secretary = sessions.get(1);
-    secretary.send('MAIN', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+    secretary.send('MAIN', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     calls[0].start();
     const root = secretary.requestSource!;
     const live: string[] = [];
@@ -3820,7 +3814,7 @@ test('HTTP MCP: заблокированный шаг сообщает прич�
       expect(env.calls).toHaveLength(0);
     }
     const afterRestart = receipts();
-    env.sessions.get(1).send('Продолжить поручение №'+step, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+    env.sessions.get(1).send('Продолжить поручение №'+step, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     env.calls[0].start();
     expect(canDispatch(env.db, child.id, step, step)).toBe(true);
     env.calls[0].answer('DONE');

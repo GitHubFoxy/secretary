@@ -1,3 +1,4 @@
+import type {Origin} from './commitments';
 import {eventById,parseEventRow} from './event-archive';
 import {agentAnswer} from './chat';
 import type {Database} from 'bun:sqlite';
@@ -5,6 +6,7 @@ import type {Sessions} from './sessions';
 import {observeUpdate} from './update-receipt';
 import {SECRETARY_ID} from './session-id';
 
+const heldPhases="'paused','waiting','blocked','cancelled'";
 const delays=[60_000,300_000,900_000];
 const backoff=delays.map((ms,i)=>`WHEN ${i} THEN ${ms}`).join(' ');
 export const phases=['update','retry','waiting','paused','blocked','review'];
@@ -119,15 +121,15 @@ export function prepareWatch(db:Database) {
           WHERE step=NEW.id; END`);
     // Older Hosts know nothing about pauses. Never leave an executable continuation on rollback.
     db.run(`CREATE TRIGGER watch_hold AFTER UPDATE OF phase ON assignment_watch
-      WHEN NEW.phase IN ('paused','waiting','blocked','cancelled') BEGIN
+      WHEN NEW.phase IN (${heldPhases}) BEGIN
         DELETE FROM schedules WHERE continuation=NEW.step;
       END`);
     db.run(`CREATE TRIGGER watch_schedule BEFORE INSERT ON schedules
       WHEN EXISTS(SELECT 1 FROM assignment_watch WHERE step=NEW.continuation
-        AND phase IN ('paused','waiting','blocked','cancelled'))
+        AND phase IN (${heldPhases}))
       BEGIN SELECT RAISE(ABORT,'Продолжение приостановлено'); END`);
     db.run(`DELETE FROM schedules WHERE continuation IN
-      (SELECT step FROM assignment_watch WHERE phase IN ('paused','waiting','blocked','cancelled'))`);
+      (SELECT step FROM assignment_watch WHERE phase IN (${heldPhases}))`);
   })();
 }
 
@@ -176,9 +178,47 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
 
 type Watch={ticket:string|null;task:number;root:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
 
+export function holdsSchedule(db:Database,step:number) {
+  return !!db.query(`SELECT 1 FROM assignment_watch w WHERE step=?
+        AND (phase IN (${heldPhases})
+          OR EXISTS(SELECT 1 FROM pending_messages WHERE json_extract(images,'$.assignmentTask')=w.task)
+          OR EXISTS(SELECT 1 FROM request_steps r JOIN request_steps n ON n.parent=r.id
+          WHERE r.kind='report' AND r.parent=w.step AND n.kind='send' AND n.state='queued'))`).get(step);
+}
+
+export function assignmentOrigin(db:Database,session:number,origin:Origin|undefined,steer:boolean) {
+  let assignmentTask:number|undefined;
+  if (origin?.kind==='send' && steer)
+    origin={kind:'send',parent:steerParent(db,origin.parent,session)};
+  if (origin?.kind==='resume' || origin?.kind==='send')
+    assignmentTask=continuationTask(db,origin.kind,origin.parent);
+  if (origin?.kind==='report' && session===SECRETARY_ID)
+    assignmentTask=db.query<{task:number},[string]>(`
+      SELECT w.task FROM request_steps source JOIN assignment_watch w ON w.step=source.id
+      WHERE source.report=?`).get(origin.report)?.task;
+  if (origin?.kind==='resume' && origin.parent<0) {
+    const rowRoot=db.query<{root:number},[number,number]>(
+      'SELECT root FROM assignment_watch WHERE step=? AND owner=?').get(origin.parent,session);
+    if (!rowRoot) throw Error('Нет поручения для восстановления');
+    origin={kind:'resume',parent:rowRoot.root};
+  }
+  return {assignmentTask,origin};
+}
+
+export function canSteerReport(db:Database,session:number,task:number,message:number,turn:number) {
+    return canDispatch(db, session, task, message) &&
+      !!db.query(`SELECT 1 FROM assignment_watch w
+        JOIN request_steps root ON root.id=w.root AND root.session=? AND root.turn_id=?
+        JOIN request_steps child ON child.id=w.step AND child.session=w.owner
+        JOIN request_steps receipt ON receipt.parent=child.id AND receipt.session=root.session
+        WHERE w.task=? AND root.state='accepted' AND root.kind='request'
+          AND receipt.id=? AND receipt.kind='report' AND receipt.state='queued'`)
+        .get(session, turn, task, message);
+}
+
 // Live reports never replace the Owner's requestSource. Only an explicit steer
 // back to the same Specialist can continue a report accepted under that request.
-export function steerParent(db:Database, root:number, owner:number) {
+function steerParent(db:Database, root:number, owner:number) {
   const matches=db.query<{receipt:number|null},[number,number]>(`
     SELECT r.id AS receipt FROM assignment_watch w
     JOIN request_steps p ON p.id=w.root AND p.session=${SECRETARY_ID} AND p.kind='request' AND p.state='accepted'
@@ -191,7 +231,7 @@ export function steerParent(db:Database, root:number, owner:number) {
   return matches[0].receipt;
 }
 
-export function continuationTask(db:Database,kind:'send'|'resume',parent:number) {
+function continuationTask(db:Database,kind:'send'|'resume',parent:number) {
   const source=kind==='resume' ? parent : db.query<{step:number},[number]>(`
     SELECT CASE WHEN kind='report' THEN parent WHEN kind='resume' THEN id END AS step
     FROM request_steps WHERE id=? AND session=${SECRETARY_ID}`).get(parent)?.step;
@@ -292,25 +332,24 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
         const text=interrupted
           ? `Ход поручения №${w.task} прерван до фиксации ответа. Обновление проверено установщиком. Только сверь локальные свидетельства и сообщи Secretary следующий безопасный шаг. Не повторяй установку, команды и отправки.`
           : `Обновление проверено установщиком. Продолжи поручение №${w.task} с последней проверенной точки (${w.checkpoint ?? 'см. историю'}). Сначала сверь результат. Не повторяй установку, команды и отправки.`;
-        session.enqueueAssignment(interrupted ? 'check' : 'continue',text,w.step,id=>{
+        session.enqueueAssignment(interrupted ? 'check' : 'continue',text,w.step,{updateTicket:w.ticket,commit:()=>{
           const claim=db.query(`UPDATE assignment_watch SET failures=0,attempts=0,due=?
             WHERE task=? AND step=? AND owner=? AND phase='waiting'
             AND EXISTS (SELECT 1 FROM release_wait WHERE step=? AND ticket=? AND verified=1 AND restarted=1)`)
             .run(now+delays[0],w.task,w.step,w.owner,w.step,w.ticket);
           if (!claim.changes) throw Error('Ожидание обновления уже закрыто');
-          db.run("UPDATE pending_messages SET images=json_set(images,'$.updateTicket',?) WHERE id=?",[w.ticket,id]);
-        });
+        }});
         continue;
       }
       const text=w.owner===SECRETARY_ID
         ? `Исполнитель поручения №${w.task} удалён. Проверь результат просьбы №${w.root}. Возьми ответственность за оставшуюся работу. Не повторяй исходное действие и не восстанавливай удалённые данные.`
         : `Проверка поручения №${w.task}. Последняя контрольная точка: ${w.checkpoint ?? 'нет'}. Последний итог в своей сессии: событие ${w.result ?? 'отсутствует'}. Сначала сверь фактический результат и журнал. Не повторяй команды, отправки, списания и выпуск. Разрешена только проверка локальных свидетельств. Передай Secretary проверенные факты и следующий безопасный шаг. Если данных нет, укажи, что мешает проверке.`;
       dispatching=true;
-      session.enqueueAssignment('check',text,w.step,id=>{
+      session.enqueueAssignment('check',text,w.step,{commit:id=>{
         const claim=db.query(`UPDATE assignment_watch SET step=CASE WHEN step<0 THEN ? ELSE step END,failures=0,attempts=attempts+1,phase='open',due=?
           WHERE task=? AND step=? AND due<=? AND phase IN ('open','retry','review')`).run(id,now+delays[w.attempts],w.task,w.step,now);
         if(!claim.changes) throw Error('Проверка уже назначена');
-      });
+      }});
     } catch (error) {
       db.run('UPDATE assignment_watch SET due=?,failures=failures+? WHERE task=? AND step=?',
         [now+delays[Math.min(w.failures,delays.length-1)],Number(dispatching),w.task,w.step]);

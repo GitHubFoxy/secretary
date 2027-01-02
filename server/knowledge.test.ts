@@ -1,7 +1,7 @@
 import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { archiveEvents } from './event-archive';
+import { archiveEvents } from './archive-events';
 import { expect,test } from 'bun:test';
 import { openDatabase,writeEvent } from './database';
 import { grantKnowledge,knowledgeReply,publishKnowledge,revokeKnowledge } from './knowledge';

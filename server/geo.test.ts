@@ -377,7 +377,7 @@ test('#234 реальная граница Session.send для чата и го�
     const main = sessions.get(1);
     for (const text of [question,'Позвонить маме']) {
       const key = crypto.randomUUID();
-      for (let i=0;i<2;i++) main.send(text,[],false,voice,undefined,[],key,voice?'synthetic-call':undefined,false,true);
+      for (let i=0;i<2;i++) main.send(text, [], { voice, inputFiles: [], clientMessageId: key, callId: voice?'synthetic-call':undefined, ownerInput: true });
     }
     expect(main.events().filter(e=>e.type==='owner_reply')).toHaveLength(2);
     expect((await sync()).reminders).toMatchObject([{text:'Позвонить маме'}]);

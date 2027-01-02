@@ -120,7 +120,7 @@ export class CallTasks {
     }
     receipts.set(key, {request, task, revision:task.revision});
     if (action === 'update') task.session.sendReplacement(message!, task.revision);
-    else if (action === 'start') task.session.send(message, [], false, false, undefined, [], task.revision);
+    else if (action === 'start') task.session.send(message, [], { inputFiles: [], clientMessageId: task.revision });
     return this.status(task);
   }
 

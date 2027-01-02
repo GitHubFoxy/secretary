@@ -1,6 +1,5 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { indexMissingCandidateEvents } from './search';
 
 export const EVENT_ARCHIVE_VERSION = 2;
 export const EVENT_BLOCK_BYTES = 128 * 1024;
@@ -828,7 +827,7 @@ export function deleteArchivedEvents(db: Database, sessionId: number) {
 
 type PendingEntry = Omit<ParsedEntry, 'session_id'> & { session_id: number };
 
-export function archiveEvents(db: Database, options: ArchiveEventsOptions = {}): ArchiveEventsSummary {
+export function prepareArchive(db: Database, options: ArchiveEventsOptions) {
   const blockBytes = options.blockBytes ?? EVENT_BLOCK_BYTES;
   const zstdLevel = options.zstdLevel ?? EVENT_ZSTD_LEVEL;
   const maxEventBytes = options.maxEventBytes ?? EVENT_MAX_BYTES;
@@ -845,138 +844,112 @@ export function archiveEvents(db: Database, options: ArchiveEventsOptions = {}):
     : (db.query('SELECT DISTINCT session_id AS id FROM events ORDER BY session_id').all() as { id: number }[]).map(row => row.id);
   verifyEventArchive(db);
   db.transaction(() => ensureArchiveSchema(db, blockBytes, zstdLevel))();
-  const summary: ArchiveEventsSummary = { sessions: 0, events: 0, bytes: 0, blocks: 0, compressedBytes: 0 };
   const searchReady = tableExists(db, 'message_search') && tableExists(db, 'search_projection');
-  const searchVersion = searchReady
-    ? ((db.query('SELECT version FROM search_projection').get() as { version: number } | null)?.version ?? null)
-    : null;
-  let searchNeedsScan = false;
-  if (searchReady && searchVersion !== null) {
-    const progress = (db.query('SELECT scanned_through FROM search_projection LIMIT 1').get() as { scanned_through: number | null } | null)?.scanned_through ?? 0;
-    const maxLive = (db.query('SELECT coalesce(max(rowid), 0) AS id FROM events').get() as { id: number }).id;
-    searchNeedsScan = maxLive > progress;
-  }
 
-  for (const sessionId of sessionIds) {
-    const result = db.transaction(() => {
-      if (searchReady && searchVersion !== null && searchNeedsScan) indexMissingCandidateEvents(db, sessionId);
-      let keepCutoff: number | undefined;
-      if (keepRecent > 0) {
-        const keep = db.query<{ rowid: number }, [number, number]>(
-          'SELECT rowid FROM events WHERE session_id = ? ORDER BY rowid DESC LIMIT 1 OFFSET ?'
-        ).get(sessionId, keepRecent);
-        if (!keep) return null;
-        keepCutoff = keep.rowid;
-      }
-      let sql = 'SELECT rowid, time, CAST(json AS BLOB) AS raw FROM events WHERE session_id = ?';
-      const params: (number | string)[] = [sessionId];
-      if (keepCutoff !== undefined) { sql += ' AND rowid <= ?'; params.push(keepCutoff); }
-      if (options.beforeRowid !== undefined) { sql += ' AND rowid <= ?'; params.push(options.beforeRowid); }
-      if (options.beforeTime !== undefined) { sql += ' AND time < ?'; params.push(options.beforeTime); }
-      sql += ' ORDER BY rowid';
-      const rows = db.prepare<{ rowid: number; time: string; raw: Uint8Array }, (number | string)[]>(sql);
-      const insertBlock = db.prepare(`INSERT INTO event_archive_blocks
-        (session_id, first_rowid, last_rowid, event_count, raw_size, sha256, compressed_sha256, data, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-      const insertIndex = db.prepare(`INSERT INTO event_archive_index
-        (event_rowid, session_id, time, block_id, offset, length, summary_pilot, has_call_id, event_type)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  function moveSession(sessionId: number) {
+    let keepCutoff: number | undefined;
+    if (keepRecent > 0) {
+      const keep = db.query<{ rowid: number }, [number, number]>(
+        'SELECT rowid FROM events WHERE session_id = ? ORDER BY rowid DESC LIMIT 1 OFFSET ?'
+      ).get(sessionId, keepRecent);
+      if (!keep) return null;
+      keepCutoff = keep.rowid;
+    }
+    let sql = 'SELECT rowid, time, CAST(json AS BLOB) AS raw FROM events WHERE session_id = ?';
+    const params: (number | string)[] = [sessionId];
+    if (keepCutoff !== undefined) { sql += ' AND rowid <= ?'; params.push(keepCutoff); }
+    if (options.beforeRowid !== undefined) { sql += ' AND rowid <= ?'; params.push(options.beforeRowid); }
+    if (options.beforeTime !== undefined) { sql += ' AND time < ?'; params.push(options.beforeTime); }
+    sql += ' ORDER BY rowid';
+    const rows = db.prepare<{ rowid: number; time: string; raw: Uint8Array }, (number | string)[]>(sql);
+    const insertBlock = db.prepare(`INSERT INTO event_archive_blocks
+      (session_id, first_rowid, last_rowid, event_count, raw_size, sha256, compressed_sha256, data, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const insertIndex = db.prepare(`INSERT INTO event_archive_index
+      (event_rowid, session_id, time, block_id, offset, length, summary_pilot, has_call_id, event_type)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 
-      let pending: PendingEntry[] = [];
-      let chunks: Buffer[] = [];
-      let payloadSize = 0;
-      let events = 0;
-      let bytes = 0;
-      let blocks = 0;
-      let compressedBytes = 0;
-      let maxRowid = 0;
+    let pending: PendingEntry[] = [];
+    let chunks: Buffer[] = [];
+    let payloadSize = 0;
+    let events = 0;
+    let bytes = 0;
+    let blocks = 0;
+    let compressedBytes = 0;
+    let maxRowid = 0;
 
-      const flush = () => {
-        if (!pending.length) return;
-        const payload = Buffer.concat(chunks, payloadSize);
-        const first = pending[0].rowid;
-        const last = pending[pending.length - 1].rowid;
-        const meta = {
-          version: EVENT_ARCHIVE_VERSION,
-          session_id: sessionId,
-          first_rowid: first,
-          last_rowid: last,
-          count: pending.length,
-          entries: pending.map(item => [
-            item.rowid, item.session_id, item.time, item.offset, item.length,
-            item.summary_pilot, item.has_call_id, item.event_type,
-          ]),
-        };
-        const metaBytes = Buffer.from(JSON.stringify(meta), 'utf8');
-        const header = Buffer.allocUnsafe(BLOCK_HEADER_BYTES);
-        BLOCK_MAGIC.copy(header, 0);
-        header.writeUInt32LE(EVENT_ARCHIVE_VERSION, 8);
-        header.writeUInt32LE(metaBytes.length, 12);
-        const raw = Buffer.concat([header, metaBytes, payload]);
-        const compressed = Buffer.from(Bun.zstdCompressSync(raw, { level: zstdLevel }));
-        const restored = Buffer.from(Bun.zstdDecompressSync(compressed));
-        if (restored.length !== raw.length || !restored.equals(raw))
-          throw new Error('Ошибка проверки сжатого блока событий');
-        validateBlockJson(parseBlock(restored));
-        const inserted = insertBlock.run(sessionId, first, last, pending.length, raw.length, hash(raw), hash(compressed), compressed, new Date().toISOString());
-        const blockId = Number(inserted.lastInsertRowid);
-        for (const item of pending)
-          insertIndex.run(item.rowid, sessionId, item.time, blockId, item.offset, item.length, item.summary_pilot, item.has_call_id, item.event_type);
-        blocks++;
-        compressedBytes += compressed.length;
-        pending = [];
-        chunks = [];
-        payloadSize = 0;
+    const flush = () => {
+      if (!pending.length) return;
+      const payload = Buffer.concat(chunks, payloadSize);
+      const first = pending[0].rowid;
+      const last = pending[pending.length - 1].rowid;
+      const meta = {
+        version: EVENT_ARCHIVE_VERSION,
+        session_id: sessionId,
+        first_rowid: first,
+        last_rowid: last,
+        count: pending.length,
+        entries: pending.map(item => [
+          item.rowid, item.session_id, item.time, item.offset, item.length,
+          item.summary_pilot, item.has_call_id, item.event_type,
+        ]),
       };
+      const metaBytes = Buffer.from(JSON.stringify(meta), 'utf8');
+      const header = Buffer.allocUnsafe(BLOCK_HEADER_BYTES);
+      BLOCK_MAGIC.copy(header, 0);
+      header.writeUInt32LE(EVENT_ARCHIVE_VERSION, 8);
+      header.writeUInt32LE(metaBytes.length, 12);
+      const raw = Buffer.concat([header, metaBytes, payload]);
+      const compressed = Buffer.from(Bun.zstdCompressSync(raw, { level: zstdLevel }));
+      const restored = Buffer.from(Bun.zstdDecompressSync(compressed));
+      if (restored.length !== raw.length || !restored.equals(raw))
+        throw new Error('Ошибка проверки сжатого блока событий');
+      validateBlockJson(parseBlock(restored));
+      const inserted = insertBlock.run(sessionId, first, last, pending.length, raw.length, hash(raw), hash(compressed), compressed, new Date().toISOString());
+      const blockId = Number(inserted.lastInsertRowid);
+      for (const item of pending)
+        insertIndex.run(item.rowid, sessionId, item.time, blockId, item.offset, item.length, item.summary_pilot, item.has_call_id, item.event_type);
+      blocks++;
+      compressedBytes += compressed.length;
+      pending = [];
+      chunks = [];
+      payloadSize = 0;
+    };
 
-      for (const row of rows.iterate(...params)) {
-        if (!row || !row.raw) continue;
-        if (row.raw.byteLength > maxEventBytes) continue;
-        let parsed: any;
-        try { parsed = JSON.parse(Buffer.from(row.raw).toString('utf8')); } catch { continue; }
-        const bytesRow = Buffer.from(row.raw);
-        if (pending.length && payloadSize + bytesRow.length > blockBytes) flush();
-        const derived = deriveEvent(parsed);
-        pending.push({
-          rowid: row.rowid, session_id: sessionId, time: row.time, offset: payloadSize, length: bytesRow.length,
-          summary_pilot: derived.summary, has_call_id: derived.call, event_type: derived.type,
-        });
-        chunks.push(bytesRow);
-        payloadSize += bytesRow.length;
-        events++;
-        bytes += bytesRow.length;
-        if (row.rowid > maxRowid) maxRowid = row.rowid;
-        if (payloadSize >= blockBytes) flush();
-      }
-      flush();
-      if (!events) return null;
+    for (const row of rows.iterate(...params)) {
+      if (!row || !row.raw) continue;
+      if (row.raw.byteLength > maxEventBytes) continue;
+      let parsed: any;
+      try { parsed = JSON.parse(Buffer.from(row.raw).toString('utf8')); } catch { continue; }
+      const bytesRow = Buffer.from(row.raw);
+      if (pending.length && payloadSize + bytesRow.length > blockBytes) flush();
+      const derived = deriveEvent(parsed);
+      pending.push({
+        rowid: row.rowid, session_id: sessionId, time: row.time, offset: payloadSize, length: bytesRow.length,
+        summary_pilot: derived.summary, has_call_id: derived.call, event_type: derived.type,
+      });
+      chunks.push(bytesRow);
+      payloadSize += bytesRow.length;
+      events++;
+      bytes += bytesRow.length;
+      if (row.rowid > maxRowid) maxRowid = row.rowid;
+      if (payloadSize >= blockBytes) flush();
+    }
+    flush();
+    if (!events) return null;
 
-      const saved = dropAllEventTriggers(db);
-      db.query(`DELETE FROM events WHERE session_id = ?
-        AND EXISTS (SELECT 1 FROM event_archive_index a WHERE a.event_rowid = events.rowid AND a.session_id = ?)`).run(sessionId, sessionId);
-      // Bun counts auxiliary writes from FTS too. SQLite changes() counts only the deleted source rows.
-      const deleted = (db.query("SELECT changes() AS n").get() as { n: number }).n;
-      restoreEventTriggers(db, saved);
-      if (deleted !== events) throw new Error('Не совпало число перенесённых событий');
-      bumpDeletedMax(db, maxRowid);
-      db.run("INSERT INTO event_archive_meta(name, value) VALUES ('updated_at', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value", [new Date().toISOString()]);
-      if (searchReady && searchVersion !== null)
-        db.run("INSERT INTO event_archive_meta(name, value) VALUES ('search_projection', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value", [String(searchVersion)]);
-      if (searchReady) {
-        const liveMax = (db.query('SELECT coalesce(max(rowid), 0) AS id FROM events').get() as { id: number }).id;
-        db.run('UPDATE search_projection SET scanned_through = CASE WHEN scanned_through > ? THEN ? ELSE scanned_through END', [liveMax, liveMax]);
-      }
-      return { events, bytes, blocks, compressedBytes };
-    })();
-    if (!result) continue;
-    invalidateEventCache(db);
-    summary.sessions++;
-    summary.events += result.events;
-    summary.bytes += result.bytes;
-    summary.blocks += result.blocks;
-    summary.compressedBytes += result.compressedBytes;
+    const saved = dropAllEventTriggers(db);
+    db.query(`DELETE FROM events WHERE session_id = ?
+      AND EXISTS (SELECT 1 FROM event_archive_index a WHERE a.event_rowid = events.rowid AND a.session_id = ?)`).run(sessionId, sessionId);
+    // Bun counts auxiliary writes from FTS too. SQLite changes() counts only the deleted source rows.
+    const deleted = (db.query("SELECT changes() AS n").get() as { n: number }).n;
+    restoreEventTriggers(db, saved);
+    if (deleted !== events) throw new Error('Не совпало число перенесённых событий');
+    bumpDeletedMax(db, maxRowid);
+    db.run("INSERT INTO event_archive_meta(name, value) VALUES ('updated_at', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value", [new Date().toISOString()]);
+    return { events, bytes, blocks, compressedBytes };
   }
-  return summary;
+  return { sessionIds, searchReady, moveSession };
 }
 
 function blockRowsById(db: Database, afterId: number, sessionId: number) {

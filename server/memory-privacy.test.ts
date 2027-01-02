@@ -23,7 +23,7 @@ for (const suffix of ['', '.', '…', ' !']) test('forget fences owner hint '+JS
   const decide=(action:string)=>a.procedure({...target,kind:'подготовь письмо',action,version:0,revision:a.view(1).evolution!.revision});
   async function send(text:string){
     const s=sessions.get(1);
-    s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+    s.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
     for(let i=0;i<100&&s.busy;i++)await Bun.sleep(1);
     expect(s.busy).toBe(false);
   }

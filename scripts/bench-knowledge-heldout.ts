@@ -123,9 +123,9 @@ async function bench(home:string, dialogues:Query[][], channel='text') {
         leaked = false;
         const id = crypto.randomUUID();
         const send = () => {
-          if (!callRoute) return main.send(q.text,[],false,false,undefined,[],id,undefined,false,{peer});
+          if (!callRoute) return main.send(q.text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer} });
           voice!.requireActive(cmd,peer).turnIds.add(id);
-          if (callRoute(q.text,id)===null) main.send(q.text,[],false,true,speech,[],id,cmd.callId,false,{peer});
+          if (callRoute(q.text,id)===null) main.send(q.text, [], { voice: true, speechTarget: speech, inputFiles: [], clientMessageId: id, callId: cmd.callId, ownerInput: {peer} });
         };
         const start = performance.now();
         send();

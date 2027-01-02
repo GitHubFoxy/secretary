@@ -86,7 +86,7 @@ function fixture(adapter: IsolatedProcedure | undefined = scenario, codex = fals
   const decide = (action: string, version = 0, revision = state().revision, k = kind) =>
     h.sessions.facts.procedure({ id: 1, scope: view().scope, action, version, kind: k, revision });
   async function send(text: string, owner = true, immediate = false, id = crypto.randomUUID()) {
-    h.parent.send(text, [], immediate, false, undefined, [], id, undefined, false, owner);
+    h.parent.send(text, [], { immediate, inputFiles: [], clientMessageId: id, ownerInput: owner });
     for (let i = 0; i < 100 && h.parent.busy; i++) await Bun.sleep(1);
     expect(h.parent.busy).toBe(false);
     return (
@@ -621,8 +621,7 @@ test('owner feedback cannot race a finishing turn, enter steer or escape in a re
   f.decide('enable');
   const pending = f.send('Проверь письмо о плане');
   expect(f.host.parent.busy).toBe(true);
-  expect(() => f.host.parent.send(correction, [], false, false, undefined, [], crypto.randomUUID(),
-    undefined, false, { steer: true })).toThrow('Отправьте поправку');
+  expect(() => f.host.parent.send(correction, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: { steer: true } })).toThrow('Отправьте поправку');
   await pending;
   await expect(f.send(correction, true, true)).rejects.toThrow('Отправьте поправку');
   await f.send('Исправь: первая строка\nвторая строка');

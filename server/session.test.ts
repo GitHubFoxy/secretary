@@ -1,4 +1,4 @@
-import { archiveEvents } from './event-archive';
+import { archiveEvents } from './archive-events';
 import {prepareFolder} from './new-folder';
 import {existsSync,symlinkSync} from 'node:fs';
 import { createDispatcher, dispatcherFor } from './mcp-dispatcher';
@@ -100,7 +100,7 @@ for (const completed of [true, false]) {
     calls[0].start();
     calls[0].options.onEvent({ type: 'result', result: 'первый' });
     const first = chatPage(db, 1).messages.at(-1)!.cursor;
-    secretary.send('срочно', undefined, true);
+    secretary.send('срочно', undefined, { immediate: true });
     expect(calls[0].options.interrupt.aborted).toBe(true);
     calls[0].end(completed);
     await tick();
@@ -188,8 +188,8 @@ test('Immediate message прерывает ход и идёт раньше об�
   s.send('долгий');
   calls[0].start();
   s.send('обычное');
-  s.send('срочно 1', undefined, true);
-  s.send('срочно 2', undefined, true);
+  s.send('срочно 1', undefined, { immediate: true });
+  s.send('срочно 2', undefined, { immediate: true });
   expect(calls[0].options.interrupt.aborted).toBe(true);
   calls[0].end(false); await tick();
   expect(calls[1].text).toBe('срочно 1\n\nсрочно 2');
@@ -204,7 +204,7 @@ test('Immediate message до отправки не теряет прерванн
   const { calls, create } = setup();
   const s = await create();
   s.send('первое');
-  s.send('срочно', undefined, true);
+  s.send('срочно', undefined, { immediate: true });
   calls[0].end(false); await tick();
   expect(calls[1].text).toBe('срочно');
   calls[1].start(); calls[1].answer('ok'); await tick();
@@ -302,7 +302,7 @@ for (const restart of [false, true]) {
       const session = before.sessions.get(1);
       session.send('занято');
       before.calls[0].options.onDispatching();
-      session.send([title, row('C', 11), row('D', 12)].join('\n'), [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+      session.send([title, row('C', 11), row('D', 12)].join('\n'), [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
       expect(before.calls).toHaveLength(1);
       clock.mockReturnValue(new Date(2026, 4, 13, 0, 1).getTime());
       const after = restart ? setup(before.db) : before;
@@ -413,8 +413,8 @@ test('сообщение голосового режима хранит полу
   s.send('первое'); before.calls[0].start();
   const target = () => {};
   const otherTarget = () => {};
-  s.send('голосовое', undefined, false, true, target);
-  s.send('ещё голосовое', undefined, false, true, otherTarget);
+  s.send('голосовое', undefined, { voice: true, speechTarget: target });
+  s.send('ещё голосовое', undefined, { voice: true, speechTarget: otherTarget });
   expect(before.published.some(event => event.type === 'speech_start')).toBe(false);
   before.calls[0].end(true); await tick();
   expect(before.published.find(event => event.type === 'speech_start').speechTarget).toBe(target);
@@ -427,7 +427,7 @@ test('сообщение голосового режима хранит полу
   before.calls[2].start(); before.calls[2].end(true); await tick();
   const pending = setup();
   pending.sessions.get(1).send('первое'); pending.calls[0].start();
-  pending.sessions.get(1).send('голосовое', undefined, false, true, target);
+  pending.sessions.get(1).send('голосовое', undefined, { voice: true, speechTarget: target });
   const after = setup(pending.db);
   expect(after.sessions.get(1).queue.list()[0].voice).toBe(true);
   after.sessions.resumePending();
@@ -528,7 +528,7 @@ test('приём сообщения очищает только отправле
   const session = await create();
   const first = saveDraft(db, session.id, 'текст');
   const key = crypto.randomUUID();
-  const send = (draftId:string) => session.send('текст', [], false, false, undefined, [], key, undefined, false, {draftId});
+  const send = (draftId:string) => session.send('текст', [], { inputFiles: [], clientMessageId: key, ownerInput: {draftId} });
   db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON message_receipts BEGIN SELECT RAISE(ABORT, 'rejected'); END");
   expect(() => send(first.draftId)).toThrow('rejected');
   expect(draftState(db, session.id)).toEqual(first);
@@ -540,7 +540,7 @@ test('приём сообщения очищает только отправле
   expect(getDraft(db, session.id)).toBe('');
   const next = saveDraft(db, session.id, 'текст');
   send(next.draftId);
-  session.send('текст', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {draftId:first.draftId});
+  session.send('текст', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {draftId:first.draftId} });
   saveDraft(db, session.id, 'текст', first.draftId, 0);
   expect(draftState(db, session.id)).toEqual(next);
 });
@@ -769,19 +769,19 @@ test('повтор после потерянного ACK не создаёт е�
   const before = setup();
   const s = await before.create();
   const id = crypto.randomUUID();
-  s.send('задача', undefined, false, false, undefined, undefined, id);
-  s.send('задача', undefined, false, false, undefined, undefined, id);
+  s.send('задача', undefined, { clientMessageId: id });
+  s.send('задача', undefined, { clientMessageId: id });
   expect(before.calls).toHaveLength(1);
   expect(s.queue.list()).toHaveLength(1);
   before.calls[0].start(); before.calls[0].answer('готово'); await tick();
   const after = setup(before.db);
   const restored = after.sessions.get(s.id);
-  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  restored.send('задача', undefined, { clientMessageId: id });
   expect(after.calls).toHaveLength(0);
   expect(history(restored)).toEqual(['user задача']);
-  expect(() => restored.send('другая задача', undefined, false, false, undefined, undefined, id)).toThrow('id сообщения');
+  expect(() => restored.send('другая задача', undefined, { clientMessageId: id })).toThrow('id сообщения');
   const other = await after.create();
-  expect(() => other.send('задача', undefined, false, false, undefined, undefined, id)).toThrow('id сообщения');
+  expect(() => other.send('задача', undefined, { clientMessageId: id })).toThrow('id сообщения');
   after.sessions.delete(s.id);
   expect(before.db.query('SELECT * FROM message_receipts').all()).toEqual([]);
 });
@@ -790,11 +790,11 @@ test('идентификатор потерянного ACK не повторя�
   const before = setup();
   const s = await before.create();
   const id = crypto.randomUUID();
-  s.send('задача', undefined, false, false, undefined, undefined, id);
+  s.send('задача', undefined, { clientMessageId: id });
   before.calls[0].options.onDispatching();
   const after = setup(before.db);
   const restored = after.sessions.get(s.id);
-  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  restored.send('задача', undefined, { clientMessageId: id });
   expect(after.calls).toHaveLength(0);
   expect(history(restored)).toEqual(['delivery_uncertain задача']);
   expect(chatPage(before.db, s.id).messages).toMatchObject([{ kind: 'uncertain', clientMessageId: id }]);
@@ -896,7 +896,7 @@ test('Host проверяет текущий лимит Node до записи �
   const session = await create({nodeId:'n', harness:'codex'});
   const photos = Array(20).fill({type:'image/png', data:'iVBORw0KGgo='});
   const id = crypto.randomUUID();
-  const send = () => session.send('серия', photos, false, false, undefined, [], id);
+  const send = () => session.send('серия', photos, { inputFiles: [], clientMessageId: id });
   Object.assign(node, {maxImages:4});
   expect(sessions.nodes[0].maxImages).toBe(4);
   expect(send).toThrow(NodeImagesRejected);
@@ -922,7 +922,7 @@ test('Node отклоняет неверные настройки и вложе�
   const s = await create({ nodeId: 'n' });
   await expect(sessions.configure(s.id, { harness: 'codex', model: 'm', reasoning: null })).rejects.toThrow();
   expect(() => s.send('x', [{}])).toThrow(/Node/);
-  expect(() => s.send('x', [], false, false, undefined, [{}])).toThrow(/Node/);
+  expect(() => s.send('x', [], { inputFiles: [{}] })).toThrow(/Node/);
   expect(s.queue.length).toBe(0);
   expect(calls).toHaveLength(0);
 });
@@ -973,7 +973,7 @@ test('Node проверяет доступность harness заново, ос�
   sessions.resumePending();
   expect(calls).toHaveLength(0);
   s.send('первое');
-  s.send('срочное', [], true);
+  s.send('срочное', [], { immediate: true });
   expect(calls[0].options.interrupt.aborted).toBe(true);
   node.online = false;
   calls[0].end(false); await tick();
@@ -1014,7 +1014,7 @@ test('после закрытия SQLite сохраняются Node, квита
     const first = machines(db);
     const s = await first.create({ nodeId: 'n' });
     const receipt = crypto.randomUUID();
-    s.send('первое', [], false, false, undefined, [], receipt);
+    s.send('первое', [], { inputFiles: [], clientMessageId: receipt });
     expect(first.calls).toHaveLength(1);
     s.send('следующее');
     db.close();
@@ -1024,7 +1024,7 @@ test('после закрытия SQLite сохраняются Node, квита
     expect(restored.info.node_id).toBe('n');
     expect(restored.info.status).toBe('interrupted');
     expect(history(restored)).toEqual(['delivery_uncertain первое']);
-    restored.send('первое', [], false, false, undefined, [], receipt);
+    restored.send('первое', [], { inputFiles: [], clientMessageId: receipt });
     second.sessions.resumePending();
     expect(second.calls.map(c => c.text)).toEqual(['следующее']);
     expect(restored.queue.length).toBe(1);
@@ -1182,7 +1182,7 @@ test('Immediate message обходит застрявшую очередь бе�
   s.send('застряло');
   calls[0].fail(); await tick();
   expect(s.queue.list().map(m => m.text)).toEqual(['застряло']);
-  s.send('срочно', undefined, true);
+  s.send('срочно', undefined, { immediate: true });
   expect(calls[1].text).toBe('срочно');
   calls[1].start(); calls[1].answer('ok'); await tick();
   expect(calls[2].text).toBe('застряло');
@@ -1195,9 +1195,9 @@ test('первый кадр очереди показывает запуск, с
   const { calls, sessions, published, db } = setup();
   const s = sessions.get(1);
   const first = crypto.randomUUID(), second = crypto.randomUUID();
-  s.send('ход', [], false, false, undefined, [], first);
+  s.send('ход', [], { inputFiles: [], clientMessageId: first });
   const text = '[report #1 codex /tmp] текст';
-  s.send(text, [], false, false, undefined, [], second);
+  s.send(text, [], { inputFiles: [], clientMessageId: second });
   const active = { clientMessageId: first, delivering: true };
   const waiting = { clientMessageId: second, delivering: false };
   expect(published.filter(e => e.type === 'queue').map(e => e.items)).toMatchObject([[active], [active, waiting]]);
@@ -1212,7 +1212,7 @@ test('первый кадр очереди показывает запуск, с
   expect(chatMessage(published.find(e => e.type === 'user'))).toMatchObject(accepted);
   calls[1].end(true); await tick();
   const restored = setup(db);
-  restored.sessions.get(1).send('ход', [], false, false, undefined, [], first);
+  restored.sessions.get(1).send('ход', [], { inputFiles: [], clientMessageId: first });
   expect(restored.calls).toHaveLength(0);
   expect(chatPage(db, 1).messages).toMatchObject([cancelled, accepted]);
 });
@@ -1221,7 +1221,7 @@ test('повтор потерянного ACK возобновляет заст�
   const { calls, create, db } = setup();
   const s = await create();
   const id = crypto.randomUUID();
-  s.send('задача', undefined, false, false, undefined, undefined, id);
+  s.send('задача', undefined, { clientMessageId: id });
   calls[0].fail(); await tick();
   const waiting = { clientMessageId: id, delivering: false };
   expect(s.queue.list()).toMatchObject([waiting]);
@@ -1230,7 +1230,7 @@ test('повтор потерянного ACK возобновляет заст�
   const restored = after.sessions.get(s.id);
   expect(restored.queue.list()).toMatchObject([waiting]);
   expect(calls).toHaveLength(1);
-  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  restored.send('задача', undefined, { clientMessageId: id });
   expect(after.calls).toHaveLength(1);
   expect(after.calls[0].text).toBe('задача');
   after.calls[0].start(); after.calls[0].answer('ok'); await tick();
@@ -1241,7 +1241,7 @@ test('повтор потерянного ACK возобновляет заст�
 test('повтор ACK принятого сообщения не запускает другую запись с тем же текстом', async () => {
   const { calls, create } = setup();
   const s = await create();
-  const send = (id: string) => s.send('ещё', undefined, false, false, undefined, undefined, id);
+  const send = (id: string) => s.send('ещё', undefined, { clientMessageId: id });
   const old = crypto.randomUUID();
   send(old);
   calls[0].start();
@@ -1260,7 +1260,7 @@ test('после сбоя запуска срочное и обычное мож
   const s = await create();
   s.send('обычное');
   calls[0].fail(); await tick();
-  s.send('срочное', undefined, true);
+  s.send('срочное', undefined, { immediate: true });
   calls[1].fail(); await tick();
   expect(calls).toHaveLength(2);
   const [urgent, ordinary] = s.queue.list();
@@ -1287,7 +1287,7 @@ for (const legacy of [false, true]) {
     const s = await create();
     s.send('первое');
     calls[0].start();
-    s.send('срочно', undefined, true);
+    s.send('срочно', undefined, { immediate: true });
     calls[0].end(false); await tick();
     calls[1].fail(); await tick();
     expect(s.events().at(-1)).toMatchObject({ status: 'interrupted', launchFailed: true });
@@ -1426,7 +1426,7 @@ for (const dispatched of [false, true]) {
     const { db, calls, create } = setup();
     const s = await create();
     const id = crypto.randomUUID();
-    const send = (session: Session) => session.send('ещё', undefined, false, false, undefined, undefined, id);
+    const send = (session: Session) => session.send('ещё', undefined, { clientMessageId: id });
     send(s);
     if (dispatched) calls[0].options.onDispatching();
     calls[0].fail(); await tick();
@@ -1471,18 +1471,18 @@ test('CALL_PROMPT получает только голосовой ход Secret
   const secretary = sessions.get(1);
   const specialist = await create({parentId:1});
   const callId = crypto.randomUUID();
-  secretary.send('вопрос', [], false, true, () => {}, [], undefined, callId);
+  secretary.send('вопрос', [], { voice: true, speechTarget: () => {}, inputFiles: [], callId });
   expect(calls[0].text).toBe('вопрос');
   expect(calls[0].options.systemPrompt.split(CALL_PROMPT)).toHaveLength(2);
   calls[0].start();
   expect(history(secretary)).toEqual(['user вопрос']);
   calls[0].answer('ответ'); await tick();
-  secretary.send('голосовое', [], false, true);
+  secretary.send('голосовое', [], { voice: true });
   expect(calls[1].text).toBe('голосовое');
   calls[1].start(); calls[1].answer('ответ'); await tick();
-  secretary.send('текст', [], false, false, undefined, [], undefined, callId);
+  secretary.send('текст', [], { inputFiles: [], callId });
   expect(calls[2].text).toBe('текст');
-  specialist.send('задача', [], false, true, () => {}, [], undefined, callId);
+  specialist.send('задача', [], { voice: true, speechTarget: () => {}, inputFiles: [], callId });
   expect(calls[3].text).toBe('задача');
   for (const call of calls.slice(1)) expect(call.options.systemPrompt ?? '').not.toContain(CALL_PROMPT);
 });
@@ -1495,14 +1495,14 @@ test('звонки разделены по ходу, поздние ответы
   const session = sessions.get(1);
   const a = {id:1, callId:crypto.randomUUID()};
   const b = {id:1, callId:crypto.randomUUID()};
-  session.send('до звонка', [], false, true);
+  session.send('до звонка', [], { voice: true });
   calls[0].start();
   voice.start(a, socket);
-  session.send('первый', [], true, true, socket, [], undefined, a.callId);
+  session.send('первый', [], { immediate: true, voice: true, speechTarget: socket, inputFiles: [], callId: a.callId });
   voice.end({...a, durationMs:90000}, socket);
   voice.start(b, socket);
-  session.send('второй', [], true, true, socket, [], undefined, b.callId);
-  session.send('отдельно', [], true, true);
+  session.send('второй', [], { immediate: true, voice: true, speechTarget: socket, inputFiles: [], callId: b.callId });
+  session.send('отдельно', [], { immediate: true, voice: true });
   calls[0].answer('старый ответ'); await tick();
   calls[1].start();
   calls[1].options.onEvent({method:'item/completed', params:{item:{type:'agentMessage', text:'подождите'}}});
@@ -1549,7 +1549,7 @@ test('сохранённая очередь помнит звонок после
   const socket = () => {};
   const voice = new VoiceCalls(db, () => {});
   voice.start(cmd, socket);
-  sessions.get(1).send('[Голосовое 0:05] в очереди', [], false, true, socket, [], undefined, cmd.callId);
+  sessions.get(1).send('[Голосовое 0:05] в очереди', [], { voice: true, speechTarget: socket, inputFiles: [], callId: cmd.callId });
   voice.end({...cmd,durationMs:1234}, socket);
   const restarted = setup(db);
   restarted.sessions.resumePending();
@@ -1593,7 +1593,7 @@ test('активный звонок отличается от прерванно
   voice.start(cmd, socket);
   expect(chatPage(db,1).messages[0]).toMatchObject({kind:'call',durationMs:null});
   expect(voice.receipt(cmd).received).toBe(false);
-  sessions.get(1).send('вопрос', [], false, true, socket, [], cmd.clientMessageId, cmd.callId);
+  sessions.get(1).send('вопрос', [], { voice: true, speechTarget: socket, inputFiles: [], clientMessageId: cmd.clientMessageId, callId: cmd.callId });
   const restarted = new VoiceCalls(db, () => {});
   expect(chatPage(db,1).messages[0]).toMatchObject({durationMs:null, interrupted:true});
   expect(restarted.receipt(cmd).received).toBe(true);
@@ -1608,7 +1608,7 @@ async function voiceTask() {
   const target = Object.assign(() => {}, {signal:new AbortController().signal});
   const callId = crypto.randomUUID();
   function say() {
-    parent.send('реплика', [], false, true, target, [], crypto.randomUUID(), callId);
+    parent.send('реплика', [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: crypto.randomUUID(), callId });
     calls.at(-1)!.start();
   }
   say();
@@ -1759,7 +1759,7 @@ test('срочный отчёт через Worker и Specialist не смеши�
   const secretary = sessions.get(1);
   const specialist = await create({ parentId: 1 });
   const worker = await create({ parentId: specialist.id });
-  secretary.send('разговор', [], false, true, () => {});
+  secretary.send('разговор', [], { voice: true, speechTarget: () => {} });
   calls[0].start();
   worker.send('проверь');
   calls[1].start(); calls[1].answer('проверено'); await tick();
@@ -1770,7 +1770,7 @@ test('срочный отчёт через Worker и Specialist не смеши�
   expect(calls[0].options.interrupt.aborted).toBe(false);
   // Recreate a previously promoted report in a legacy mixed queue.
   secretary.queue.promote(secretary.queue.list()[0].id, [], true);
-  secretary.send('вопрос', [], true, true, () => {});
+  secretary.send('вопрос', [], { immediate: true, voice: true, speechTarget: () => {} });
   calls[0].end(false); await tick();
   expect(calls[3].text).toBe(`[report #${specialist.id} claude /tmp] готово`);
   calls[3].start();
@@ -2297,7 +2297,7 @@ test('после перезапуска ручной повтор соседа �
   const worker = await first.create();
   worker.send('ход');
   first.calls[0].start();
-  worker.send('срочное', undefined, true);
+  worker.send('срочное', undefined, { immediate: true });
   worker.send('сосед');
   first.calls[0].end(false); await tick();
   const [urgent, neighbor] = worker.queue.list();
@@ -2319,8 +2319,8 @@ test('смешанная срочная группа ждёт 10 секунд, �
   const first = setup();
   const worker = await first.create();
   worker.send('ход'); first.calls[0].start();
-  worker.send('длинное', undefined, true);
-  worker.send('короткое', undefined, true);
+  worker.send('длинное', undefined, { immediate: true });
+  worker.send('короткое', undefined, { immediate: true });
   first.calls[0].end(false); await tick();
   const [long, short] = worker.queue.list();
   first.db.run('UPDATE pending_messages SET launch_failures=1 WHERE id=?', [long.id]);
@@ -2343,7 +2343,7 @@ test('смешанная срочная группа ждёт 10 секунд, �
 
   const restored = restart();
   const added = restart();
-  added.session.send('новое', undefined, true);
+  added.session.send('новое', undefined, { immediate: true });
   added.session.enqueueScheduled('позже', () => {});
   const stopped = restart();
   stopped.session.stop();
@@ -2382,8 +2382,8 @@ test.each(['таймер', 'перезапуск'])('автоповтор сро
   const first = setup();
   const worker = await first.create();
   worker.send('ход'); first.calls[0].start();
-  worker.send('первое', undefined, true);
-  worker.send('второе', undefined, true);
+  worker.send('первое', undefined, { immediate: true });
+  worker.send('второе', undefined, { immediate: true });
   first.calls[0].end(false); await tick();
   const [a, b] = worker.queue.list();
   first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [a.id]);
@@ -2413,10 +2413,10 @@ test.each(['постоянный отказ', 'старое сообщение �
   const {create, calls, db} = setup();
   const worker = await create();
   worker.send('ход'); calls[0].start();
-  worker.send('отказ', undefined, true);
+  worker.send('отказ', undefined, { immediate: true });
   calls[0].end(false); await tick();
   calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
-  worker.send('повтор', undefined, true);
+  worker.send('повтор', undefined, { immediate: true });
   calls[2].fail(new Error('EAI_AGAIN')); await tick();
   if (reason === 'старое сообщение без счётчика') {
     db.run('UPDATE pending_messages SET launch_failures=NULL WHERE id=?', [worker.queue.list()[0].id]);
@@ -2446,8 +2446,8 @@ test('срочная группа сохраняет отдельный бюдж
   const {create, calls, db} = setup();
   const worker = await create();
   worker.send('ход'); calls[0].start();
-  worker.send('первое', undefined, true);
-  worker.send('второе', undefined, true);
+  worker.send('первое', undefined, { immediate: true });
+  worker.send('второе', undefined, { immediate: true });
   calls[0].end(false); await tick();
   const [a,b] = worker.queue.list();
   db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
@@ -2484,8 +2484,8 @@ test('явный повтор одной срочной задачи не воз
   const {create, calls} = setup();
   const worker = await create();
   worker.send('ход'); calls[0].start();
-  worker.send('первая', undefined, true);
-  worker.send('вторая', undefined, true);
+  worker.send('первая', undefined, { immediate: true });
+  worker.send('вторая', undefined, { immediate: true });
   calls[0].end(false); await tick();
   calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
   worker.sendQueued(worker.queue.list()[1].id);
@@ -2802,7 +2802,7 @@ test('раннее прочтение Specialist не затрагивает с�
 test.each([true, false])('голосовой ход не создаёт непрочитанный ответ, звонок %s', async call => {
   const {sessions, calls, db, published} = setup();
   sessions.setExperimentalMode(true);
-  sessions.get(1).send('вопрос', undefined, false, true, () => {}, undefined, undefined, call ? 'call' : undefined);
+  sessions.get(1).send('вопрос', undefined, { voice: true, speechTarget: () => {}, callId: call ? 'call' : undefined });
   calls[0].start();
   calls[0].answer('ответ');
   await tick();
@@ -2881,7 +2881,7 @@ for (const personal of [false,true]) test('steer: совместимые соб�
   const seen:string[]=[];
   calls[0].options.onSteer!(async(text,dispatch)=>{dispatch();seen.push(text);return 'accepted';});
   const ownerId=crypto.randomUUID();
-  const owner=()=>s.send('PRIVATE',[],false,false,undefined,[],ownerId,undefined,false,{steer:true});
+  const owner=()=>s.send('PRIVATE', [], { inputFiles: [], clientMessageId: ownerId, ownerInput: {steer:true} });
   if (personal) owner();
   const next=task('NEXT','follow_up');
   const reports=Array.from({length:12},(_,i)=>s.enqueueReport('R'+i));
@@ -3213,7 +3213,7 @@ test.each(['codex','claude'])('голосовая квитанция ждёт з
   const id = crypto.randomUUID();
   db.query("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')").run(id,s.id);
   const status = () => db.query("SELECT status FROM voice_operations WHERE key='op'").get();
-  s.send('задача', undefined, false, false, undefined, undefined, id);
+  s.send('задача', undefined, { clientMessageId: id });
   const call = calls[0];
   call.start();
   if (harness === 'codex') {
@@ -3241,7 +3241,7 @@ test('голосовая квитанция после сбоя между фи�
   const specialist = await create({harness:'codex', parentId:1});
   const id = crypto.randomUUID();
   db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')", [id,specialist.id]);
-  specialist.send('задача', undefined, false, false, undefined, undefined, id);
+  specialist.send('задача', undefined, { clientMessageId: id });
   calls[0].start();
   calls[0].options.onEvent(codexMessage('Готово','final_answer'));
   const snapshot = Database.deserialize(db.serialize());
@@ -3260,7 +3260,7 @@ test('голосовая квитанция при позднем прерыва
   const specialist = await create({harness:'claude', parentId:1});
   const id = crypto.randomUUID();
   db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')", [id,specialist.id]);
-  specialist.send('задача', undefined, false, false, undefined, undefined, id);
+  specialist.send('задача', undefined, { clientMessageId: id });
   calls[0].start();
   specialist.interrupt('late');
   calls[0].answer('Блокер: нет доступа');
@@ -3455,7 +3455,7 @@ for (const reason of ['offline', 'missing harness']) test('Node сразу по�
   if (reason === 'offline') node.online = false;
   else node.harnesses = [];
   const clientMessageId = crypto.randomUUID();
-  thread.send('не запускать', [], false, false, undefined, [], clientMessageId);
+  thread.send('не запускать', [], { inputFiles: [], clientMessageId });
   const snapshot = () => published.findLast(e => e.type === 'queue')?.items;
   expect(snapshot()).toMatchObject([{text:'не запускать', clientMessageId, delivering:false}]);
   thread.cancelQueued(snapshot()[0].id);
@@ -3499,7 +3499,7 @@ test('срочное поручение не объединяется с лич�
   node.online = false;
   mac.send('позже');
   sessions.sendToSpecialist(mac.id, 'ping', {delegated:true, immediate:true});
-  mac.send('ping', [], true);
+  mac.send('ping', [], { immediate: true });
   node.online = true;
   sessions.resumePending(node.id);
   expect(calls[0].text).toBe('ping');
@@ -3593,7 +3593,7 @@ test('independentVoice и прямое срочное сообщение не о
   node.online = false;
   sessions.get(id).send('позже');
   await createDispatcher(sessions).execute('send', {id, message:'звонок', mode:'interrupt'});
-  sessions.get(id).send('прямое', [], true);
+  sessions.get(id).send('прямое', [], { immediate: true });
   const online = machines(db);
   online.sessions.resumePending();
   expect(online.calls[0].text).toBe('звонок');
@@ -3715,7 +3715,7 @@ test('браузер: уточнения до и после ACK остаются
   const {sessions, calls} = setup();
   const s = sessions.get(1);
   const send = (text:string, key:string = crypto.randomUUID()) =>
-    s.send(text, [], false, false, undefined, [], key, undefined, false, {steer:true});
+    s.send(text, [], { inputFiles: [], clientMessageId: key, ownerInput: {steer:true} });
   const first = crypto.randomUUID(), second = crypto.randomUUID();
   send('A', first);
   send('B', second);
@@ -3748,7 +3748,7 @@ test('браузер: без канала уточнение ждёт следу
   const {sessions, calls} = setup();
   const s = sessions.get(1);
   s.send('A'); calls[0].start();
-  s.send('B', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  s.send('B', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   expect(s.queue.list()[0]).toMatchObject({text:'B',mode:'steer',delivering:false});
   expect(calls[0].options.interrupt.aborted).toBe(false);
   calls[0].answer('готово'); await tick();
@@ -3761,7 +3761,7 @@ test('браузер: приоритетное уточнение не выте�
   const {sessions, calls} = setup();
   const s = sessions.get(1);
   s.send('A');
-  s.send('B', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  s.send('B', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   s.sendDelegated('priority', 'steer');
   calls[0].start();
   const received:string[] = [];
@@ -3779,7 +3779,7 @@ test('браузер: приоритетное уточнение не выте�
 test('браузер: отмена предыдущего сообщения на Node разблокирует уточнения без нового ввода', async () => {
   const {create, calls} = machines();
   const remote = await create({nodeId:'n'});
-  remote.send('A', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+  remote.send('A', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   const received:string[] = [];
   calls[0].options.onSteer!(async (text, dispatch) => {
@@ -3787,8 +3787,8 @@ test('браузер: отмена предыдущего сообщения н�
     received.push(text);
     return 'accepted';
   });
-  const blocker = remote.send('X', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:false});
-  for (const text of ['B','C']) remote.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  const blocker = remote.send('X', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:false} });
+  for (const text of ['B','C']) remote.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   await tick();
   expect(received).toEqual([]);
   remote.cancelQueued(blocker);
@@ -3879,7 +3879,7 @@ test('#204 просьба Owner в чате и финальная расшифр
   const main = sessions.get(1);
   for (const voice of [false,true]) {
     const key = crypto.randomUUID();
-    for (let i=0;i<2;i++) main.send('Когда приду домой, напомни купить продукты', [], false, voice, undefined, [], key, undefined, false, true);
+    for (let i=0;i<2;i++) main.send('Когда приду домой, напомни купить продукты', [], { voice, inputFiles: [], clientMessageId: key, ownerInput: true });
   }
   await tick();
   expect(calls).toHaveLength(0);
@@ -3900,7 +3900,7 @@ test('#204 MCP использует только поручение принят
   await expect(api.execute('geo_reminders',{op:'apply'})).rejects.toThrow();
   calls[0].end(true);
   await tick();
-  main.send(request,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  main.send(request, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   await tick();
   expect(calls).toHaveLength(1);
   expect(main.events().some(e=>e.type==='owner_reply' && e.text.includes('Купить хлеб'))).toBe(true);
@@ -3910,7 +3910,7 @@ test('#204 MCP использует только поручение принят
 test('#204 уточнение о другой задаче не меняет напоминание при возвращении',async () => {
   const {sessions,calls} = setup();
   const main = sessions.get(1);
-  const send = (text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  const send = (text:string)=>main.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   send('Когда приду домой, напомни купить продукты');
   send('Напомни о встрече в пять');
   await tick();
@@ -3929,7 +3929,7 @@ test('повтор фото доступен только для отменён�
   const photo = {type:'image/png', data:'iVBORw0KGgo='};
   const id = crypto.randomUUID();
   const target = sessions.get(1);
-  target.send('подпись', [photo], false, false, undefined, [], id, undefined, false, {});
+  target.send('подпись', [photo], { inputFiles: [], clientMessageId: id, ownerInput: {} });
   sessions.stop(1);
   calls.at(-1)!.end(false);
   await tick();
@@ -3949,7 +3949,7 @@ test('повтор фото доступен только для отменён�
 
   const other = await create();
   for (const [immediate,voice] of [[true,false],[false,true],[false,false]]) {
-    other.send('', [photo], immediate, voice, undefined, [], crypto.randomUUID(), undefined, false, {});
+    other.send('', [photo], { immediate, voice, inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     sessions.stop(other.id);
     calls.at(-1)!.end(false);
     await tick();
@@ -3958,8 +3958,7 @@ test('повтор фото доступен только для отменён�
     expect(last?.kind === 'cancelled' && !!last.canRetryPhoto).toBe(!immediate && !voice);
   }
   const parent = cancelled.queueId;
-  other.send('поручение', [photo], false, false, undefined, [], crypto.randomUUID(), undefined,
-    false, false, false, undefined, false, parent);
+  other.send('поручение', [photo], { inputFiles: [], clientMessageId: crypto.randomUUID(), parent });
   sessions.stop(other.id);
   calls.at(-1)!.end(false);
   await tick();
@@ -3969,7 +3968,7 @@ test('повтор фото доступен только для отменён�
 
   for (const accepted of [false, true]) {
     const next = crypto.randomUUID();
-    target.send('ещё', [photo], false, false, undefined, [], next, undefined, false, {});
+    target.send('ещё', [photo], { inputFiles: [], clientMessageId: next, ownerInput: {} });
     if (accepted) calls.at(-1)!.start();
     else calls.at(-1)!.options.onDispatching();
     sessions.stop(1);
@@ -3986,11 +3985,11 @@ for (const specialist of [false,true]) for (const voice of [false,true])
 test(`отмена фото до передачи в активном чате сохраняет ручной повтор, специалист=${specialist}, голос=${voice}`,async()=>{
   const {db,sessions,calls,create,published}=setup();
   const target=specialist ? await create() : sessions.get(1);
-  target.send('первый',[],false,voice,undefined,[],crypto.randomUUID(),undefined,false,{});
+  target.send('первый', [], { voice, inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   const photo={type:'image/png',data:'iVBORw0KGgo='};
   const key=crypto.randomUUID();
-  target.send('фото',[photo],false,false,undefined,[],key,undefined,false,{steer:true});
+  target.send('фото', [photo], { inputFiles: [], clientMessageId: key, ownerInput: {steer:true} });
   sessions.stop(target.id);
   calls[0].end(false);
   await tick();
@@ -4013,7 +4012,7 @@ test('Stop перед ACK steer не теряет подтверждение д�
   const ack=Promise.withResolvers<'accepted'>();
   calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return ack.promise});
   const key=crypto.randomUUID();
-  s.send('второй',[],false,false,undefined,[],key,undefined,false,{steer:true});
+  s.send('второй', [], { inputFiles: [], clientMessageId: key, ownerInput: {steer:true} });
   await tick();
   sessions.stop(1);
   expect(s.clientReceipt(key).delivery).toBe('uncertain');
@@ -4033,7 +4032,7 @@ test('две копии отменённого фото дают одну зам
   const target = sessions.get(1);
   const photo = {type:'image/png', data:'iVBORw0KGgo='};
   const id = crypto.randomUUID();
-  const send = (key:string) => target.send('фото',[photo],false,false,undefined,[],key,undefined,false,{});
+  const send = (key:string) => target.send('фото', [photo], { inputFiles: [], clientMessageId: key, ownerInput: {} });
   send(id);
   sessions.stop(1);
   calls.at(-1)!.end(false);
@@ -4062,14 +4061,14 @@ test('браузер: фото с текстом до ACK не ждут стар
   s.send('A');
   s.enqueueReport('[report #42 codex /tmp] старый отчёт');
   s.interrupt('stop');
-  s.send('фото', [photo], true);
+  s.send('фото', [photo], { immediate: true });
   expect(calls[0].options.interrupt.aborted).toBe(true);
   calls[0].end(false); await tick();
   expect(calls[1].text).toBe('фото');
   expect(s.queue.list().map(m => m.text)).toEqual(['фото', '[report #42 codex /tmp] старый отчёт']);
   expect(s.queue.list().find(m => m.report)?.report?.id).toBe(42);
   const key = crypto.randomUUID();
-  const id = s.send('синтетическое уточнение', [], false, false, undefined, [], key, undefined, false, {steer:true});
+  const id = s.send('синтетическое уточнение', [], { inputFiles: [], clientMessageId: key, ownerInput: {steer:true} });
   expect(s.deliveryStatus(id)).toBe('queued');
   expect(users()).toEqual([]);
   expect(calls[1].options.interrupt.aborted).toBe(false);
@@ -4086,7 +4085,7 @@ test('браузер: фото с текстом до ACK не ждут стар
   expect(s.deliveryStatus(id)).toBe('accepted');
   expect(calls).toHaveLength(2);
   expect(calls[1].options.interrupt.aborted).toBe(false);
-  s.send('синтетическое уточнение', [], false, false, undefined, [], key, undefined, false, {steer:true});
+  s.send('синтетическое уточнение', [], { inputFiles: [], clientMessageId: key, ownerInput: {steer:true} });
   await tick();
   expect(users()).toEqual(['фото', 'синтетическое уточнение']);
   expect(calls).toHaveLength(2);
@@ -4104,7 +4103,7 @@ test('браузер: серия быстрых сообщений до и во 
   const photo = {type:'image/png', data:'iVBORw0KGgo='};
   s.send('фото', [photo]);
   const keys = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-  const ids = ['раз', 'два', 'три'].map((text, i) => s.send(text, [], false, false, undefined, [], keys[i], undefined, false, {steer:true}));
+  const ids = ['раз', 'два', 'три'].map((text, i) => s.send(text, [], { inputFiles: [], clientMessageId: keys[i], ownerInput: {steer:true} }));
   expect(calls[0].options.interrupt.aborted).toBe(false);
   expect(history(s)).toEqual([]);
   calls[0].start();
@@ -4120,7 +4119,7 @@ test('браузер: серия быстрых сообщений до и во 
   expect(s.deliveryStatus(ids[0])).toBe('dispatching');
   expect(s.deliveryStatus(ids[1])).toBe('queued');
   expect(history(s)).toEqual(['user фото']);
-  s.send('два', [], false, false, undefined, [], keys[1], undefined, false, {steer:true});
+  s.send('два', [], { inputFiles: [], clientMessageId: keys[1], ownerInput: {steer:true} });
   gate.resolve('accepted'); await tick();
   expect(received).toEqual(['раз', 'два', 'три']);
   expect(history(s)).toEqual(['user фото', 'user раз', 'user два', 'user три']);
@@ -4135,7 +4134,7 @@ test('браузер: отказ steer оставляет уточнение в 
   const s = sessions.get(1);
   s.send('B'); calls[0].start();
   calls[0].options.onSteer!(async () => 'rejected');
-  const id = s.send('C', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  const id = s.send('C', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   await tick();
   expect(s.deliveryStatus(id)).toBe('queued');
   expect(s.info.status).toBe('running');
@@ -4159,7 +4158,7 @@ test('браузер: молчащий steer не зависает и возвр
     const s = sessions.get(1);
     s.send('B'); calls[0].start();
     calls[0].options.onSteer!(async () => new Promise(() => {}));
-    const id = s.send('C', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+    const id = s.send('C', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
     await Bun.sleep(40); await tick();
     expect(s.deliveryStatus(id)).toBe('queued');
     expect(history(s)).toEqual(['user B']);
@@ -4178,7 +4177,7 @@ test('браузер: таймаут после отправки steer не по
     const s = sessions.get(1);
     s.send('B'); calls[0].start();
     calls[0].options.onSteer!(async (_text, dispatch) => { dispatch(); return new Promise(() => {}); });
-    const id = s.send('C', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+    const id = s.send('C', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
     await Bun.sleep(40); await tick();
     expect(s.deliveryStatus(id)).toBe('uncertain');
     calls[0].answer('готово'); await tick();
@@ -4238,7 +4237,7 @@ test.each([true,false])('восстановление голосовой отп�
   const {db, create} = setup();
   const target = await create({parentId:1});
   const uuid = crypto.randomUUID();
-  target.send('задача', [], false, false, undefined, [], uuid);
+  target.send('задача', [], { inputFiles: [], clientMessageId: uuid });
   db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')", [uuid,target.id]);
   // Повреждённая привязка не должна подтверждать чужую отправку.
   if (!same) db.run('UPDATE message_receipts SET session_id=1 WHERE id=?', [uuid]);
@@ -4317,7 +4316,7 @@ test('R2 UUID: при публикации нового Specialist его UUID �
       const row = sessions.list().find(s=>s.name===args.name);
       if (!row || collision) return;
       collision=true;
-      try { sessions.get(row.id).send('чужой текст',[],false,false,undefined,[],clientMessageId); }
+      try { sessions.get(row.id).send('чужой текст', [], { inputFiles: [], clientMessageId }); }
       catch (e) { if (!String(e).includes('использован')) throw e; veto=true; }
     },
   });
@@ -4393,7 +4392,7 @@ test('R2 rollback: отказ INSERT не оставляет ложную свя
   expect(calls).toHaveLength(0);
   const target = sessions.list().find(s=>s.name==='Тест')!;
   const reservation = db.query('SELECT child_id FROM mcp_creations WHERE id=?').get(id);
-  const foreign = () => sessions.get(target.id).send('чужой текст',[],false,false,undefined,[],id);
+  const foreign = () => sessions.get(target.id).send('чужой текст', [], { inputFiles: [], clientMessageId: id });
   let rejected=false;
   try { foreign(); } catch (e) { rejected=String(e).includes('использован'); }
   const replay = await send().then(()=>true,()=>false);
@@ -4461,7 +4460,7 @@ test('Policy R2: режим без списка и другая платформ
 test('#234 поздний MCP не отвечает за владельца на новое уточнение о доме',async()=>{
   const {sessions,calls}=setup();
   const main=sessions.get(1);
-  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  const send=(text:string)=>main.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   send('Купить сыр');
   await tick();
   calls[0].start();
@@ -4518,7 +4517,7 @@ test('повтор после потери подтверждения доста
   const id = crypto.randomUUID();
   const photos = Array.from({length:20}, (_, i) => ({type:'image/jpeg', data:Buffer.from([255,216,255,i]).toString('base64')}));
   expect(() => session.send('лишнее', [...photos, photos[0]])).toThrow('20');
-  const send = () => session.send('подпись', photos, false, false, undefined, [], id);
+  const send = () => session.send('подпись', photos, { inputFiles: [], clientMessageId: id });
   send();
   calls[0].start();
   send();
@@ -4542,9 +4541,9 @@ test('в активном ходе Owner опережает поручение �
   });
   const a = s.enqueueReport('A');
   s.sendDelegated('задача','steer');
-  s.send('раз',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  s.send('раз', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   const b = s.enqueueReport('B');
-  s.send('два',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  s.send('два', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   await tick();
   expect(seen).toEqual(['раз','два','задача','A\n\nB']);
   expect(history(s)).toEqual(['user старт','user раз','user два','user задача','user A','user B']);
@@ -4559,8 +4558,8 @@ test('без steer фото Owner и следующее сообщение ид�
   calls[0].start();
   s.enqueueReport('отчёт');
   s.sendDelegated('задача','steer');
-  s.send('фото',[{type:'image/png', data:'iVBORw0KGgo='}],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
-  s.send('текст',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  s.send('фото', [{type:'image/png', data:'iVBORw0KGgo='}], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
+  s.send('текст', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   for (const text of ['фото','текст','задача','отчёт']) {
     calls.at(-1)!.answer('ок');
     await tick();
@@ -4583,11 +4582,11 @@ test('фото и кадры видео по умолчанию попадают
   const photo = {type:'image/png', data:'iVBORw0KGgo='};
   const frame = {...photo,video:{seconds:4,time:1}};
   const key = crypto.randomUUID();
-  const send = () => s.send('фото',[photo],false,false,undefined,[],key,undefined,false,{});
+  const send = () => s.send('фото', [photo], { inputFiles: [], clientMessageId: key, ownerInput: {} });
   send();
   send();
-  s.send('ролик',[frame],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
-  s.send('уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('ролик', [frame], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
+  s.send('уточнение', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   await tick();
   expect(seen).toEqual([['фото',[photo]],['ролик',[frame]],['уточнение',[]]]);
   expect(calls[0].options.interrupt.aborted).toBe(false);
@@ -4615,7 +4614,7 @@ for (const duringLaunch of [false,true]) test('фото Owner не ждёт по
   const {sessions,calls} = setup();
   const s = sessions.get(1);
   const report = s.enqueueReport('отчёт');
-  const photo = () => s.send('фото',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  const photo = () => s.send('фото', [{type:'image/png',data:'iVBORw0KGgo='}], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   if (duringLaunch) photo();
   calls[0].fail(Error('EAGAIN'));
   await tick();
@@ -4643,7 +4642,7 @@ test('поручение без режима не удерживает уточ�
     return 'accepted';
   });
   const task = s.sendLegacy('поручение');
-  s.send('уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('уточнение', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   s.enqueueReport('отчёт');
   await tick();
   expect(seen).toEqual(['уточнение','отчёт']);
@@ -4654,7 +4653,7 @@ test('подтверждённая диктовка в Specialist опережа
   const {LiveChat} = await import('./live-chat');
   const {sessions,db,calls,create} = setup();
   const s = await create({parentId:1});
-  s.send('старт',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('старт', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   const seen:string[] = [];
   calls[0].options.onSteer!(async (text,dispatch) => {
@@ -4682,7 +4681,7 @@ test('личный ответ Specialist с parent_id=1 не попадает в
   calls[0].start();
   const seen:string[] = [];
   calls[0].options.onSteer!(async (text,dispatch) => { dispatch(); seen.push(text); return 'accepted'; });
-  s.send('личное',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('личное', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   await tick();
   expect(seen).toEqual([]);
   calls[0].answer('итог поручения');
@@ -4714,7 +4713,7 @@ test.each([false,true])('поздний ACK steer после таймаута и
     let dispatched=0;
     calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();dispatched++;return ack.promise;},true);
     const key=crypto.randomUUID();
-    const id=s.send('уточнение',photo ? [{type:'image/png',data:'iVBORw0KGgo='}] : [],false,false,undefined,[],key,undefined,false,{steer:true});
+    const id=s.send('уточнение', photo ? [{type:'image/png',data:'iVBORw0KGgo='}] : [], { inputFiles: [], clientMessageId: key, ownerInput: {steer:true} });
     await tick();
     calls[0].answer('ответ на первый запрос');
     await Bun.sleep(50);
@@ -4739,7 +4738,7 @@ test('сверка и защищённый повтор в занятом чат
   const {db,sessions,calls}=setup();
   const s=sessions.get(1);
   const key=crypto.randomUUID();
-  const send=(text='уточнение')=>s.send(text,[],false,false,undefined,[],key,undefined,false,{steer:true,idempotent:true});
+  const send=(text='уточнение')=>s.send(text, [], { inputFiles: [], clientMessageId: key, ownerInput: {steer:true,idempotent:true} });
   s.send('первый'); calls[0].start();
   const ack=Promise.withResolvers<'accepted'>();
   let count=0;
@@ -4785,7 +4784,7 @@ test('старая очередь Specialist восстанавливает ли
 test('старый active_turns без отдельного маршрута личного чата не разрешает отчёт Secretary', async()=>{
   const {db,create,calls}=setup();
   const s=await create({parentId:1});
-  s.send('личная просьба',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('личная просьба', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   db.run('UPDATE active_turns SET delegated=0 WHERE session_id=?',[s.id]);
   const restored=setup(Database.deserialize(db.serialize()));
@@ -4813,7 +4812,7 @@ test('явный маршрут поручения Secretary сохраняет 
 for (const parentId of [1,null]) test('личный steer и поручение возобновляют только свой контекст после рестарта, parent='+parentId,async()=>{
   const {db,sessions,create,calls}=setup();
   const s=await create({parentId});
-  const owner=(target:Session,text:string)=>target.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  const owner=(target:Session,text:string)=>target.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   owner(s,'PRIVATE-A');
   calls[0].start();
   const received:string[]=[];
@@ -4850,7 +4849,7 @@ for (const parentId of [1,null]) test('личный steer и поручение 
 test('OpenCode после рестарта получает только историю текущего поручения',async()=>{
   const {db,sessions,create,calls}=setup();
   const s=await create({parentId:1,harness:'opencode'});
-  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   calls[0].answer('PRIVATE-RESULT');
   await tick();
@@ -4866,7 +4865,7 @@ test('устаревший checkpoint Worker без адресата не пер
   const {db,create,calls}=setup();
   const parent=await create();
   const s=await create({parentId:parent.id});
-  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   db.run('UPDATE active_turns SET delegated=0,explicit_parent=0 WHERE session_id=?',[s.id]);
   const next=setup(Database.deserialize(db.serialize()));
@@ -4892,7 +4891,7 @@ test('новое поручение Worker не возобновляет ста�
 test('сжатие личного контекста и поздний файл не попадают в сырой отчёт',async()=>{
   const {create,calls}=setup();
   const s=await create({parentId:1});
-  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   const origin=s.personalChat;
   calls[0].answer('PRIVATE-END');
@@ -4915,7 +4914,7 @@ test('Знания специалиста доступны в чате один 
   const question = 'Какая у меня завтра тренировка?';
   const peer = ()=>{};
   const ask = (text:string,id=crypto.randomUUID()) =>
-    main.send(text,[],false,false,undefined,[],id,undefined,false,{steer:true,peer});
+    main.send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {steer:true,peer} });
   const day = new Date(Date.now()+86400000).toISOString().slice(0,10);
   const answer = 'Разминка 10 минут.\n\nТри подхода по 12 приседаний, отдых 60 секунд.\n\nЗаминка 5 минут.';
   grantKnowledge(db,mentor.id,'plan','UTC',[question]);
@@ -4957,7 +4956,7 @@ test('Отсутствие публикации передаёт вопрос о
   grantKnowledge(db,specialist.id,'agenda','UTC',[question]);
   sessions.setFastMode(true);
   const id = crypto.randomUUID();
-  for (let i=0;i<2;i++) sessions.get(1).send(question,[],false,false,undefined,[],id,undefined,false,true);
+  for (let i=0;i<2;i++) sessions.get(1).send(question, [], { inputFiles: [], clientMessageId: id, ownerInput: true });
   expect(calls).toHaveLength(1);
   expect(calls[0].text).toBe(question);
   expect(calls[0].options.systemPrompt).toContain('№'+specialist.id);
@@ -4973,7 +4972,7 @@ test('Датированные ответы изолированы по соед
   const a=()=>{},b=()=>{};
   const send=(peer:()=>void,text:string)=>{
     const uuid=crypto.randomUUID();
-    for(let i=0;i<2;i++) chat.send(text,[],false,false,undefined,[],uuid,undefined,false,{peer});
+    for(let i=0;i<2;i++) chat.send(text, [], { inputFiles: [], clientMessageId: uuid, ownerInput: {peer} });
   };
   grantDataset(db,specialist.id,'trip','UTC',['поездка']);
   publishKnowledge(db,specialist.id,{key:'trip',expected:0,validUntil:new Date(Date.now()+60000).toISOString(),
@@ -5008,7 +5007,7 @@ test('Android v4: чужая вкладка, повтор сообщения, с
   const tab = (_:object) => {};
   const register = () => android.register(phone,[],4,true)!.registration;
   const send = (peer:typeof tab,androidRegistration:string,id=crypto.randomUUID()) =>
-    main.send('Проверь каталог',[],false,false,undefined,[],id,undefined,false,{peer,androidRegistration,steer:true});
+    main.send('Проверь каталог', [], { inputFiles: [], clientMessageId: id, ownerInput: {peer,androidRegistration,steer:true} });
   const mcp = dispatcherFor(sessions,1,{android},{reauthorize() {}});
   const info = () => mcp.execute('android_action',{action:'capabilities'});
   const old = register();
@@ -5060,7 +5059,7 @@ test('#585 личное поручение через группу возвра�
   const worker=await create({parentId:lead.id});
   const send=(caller:number,id:number,message:string)=>dispatcherFor(sessions,caller,{},{reauthorize(){}})
     .execute('send',{id,message,mode:'follow_up',clientMessageId:crypto.randomUUID()});
-  specialist.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  specialist.send('PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   await send(specialist.id,lead.id,'PRIVATE-LEAD');
   calls[1].start();
@@ -5092,7 +5091,7 @@ test('#585 личное поручение через группу возвра�
 test('#585 личный отчёт не попадает через steer в поручение Secretary, Worker не переиспользует личный поток',async()=>{
   const {create,sessions,calls}=setup();
   const s=await create({parentId:1});
-  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   const mcp=dispatcherFor(sessions,s.id,{},{reauthorize(){}});
   const worker=await mcp.execute('send',{name:'worker',message:'PRIVATE-WORK'}) as {id:number};
@@ -5135,7 +5134,7 @@ test('#585 личный отчёт переживает рестарт outbox и
   const {db,create,sessions,calls}=setup();
   const s=await create({parentId:1});
   const w=await create({parentId:s.id});
-  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('PRIVATE', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   await dispatcherFor(sessions,s.id,{},{reauthorize(){}}).execute('send',{id:w.id,message:'PRIVATE-WORK'});
   calls[1].start();
@@ -5180,7 +5179,7 @@ for (const stage of ['waiting','dispatched','accepted'] as const) test('стоп
   const {db,sessions,calls}=setup();
   const s=sessions.get(1);
   const a=crypto.randomUUID(), b=crypto.randomUUID();
-  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  const send=(text:string,id:string)=>s.send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer:()=>{},steer:true} });
   send('A',a);
   const first=calls[0];
   first.options.onSessionId('test-A');
@@ -5206,7 +5205,7 @@ for (const stage of ['waiting','dispatched','accepted'] as const) test('стоп
 
 test('стоп ответа сохраняется после перезапуска до отправки',async()=>{
   const {db,sessions}=setup();
-  sessions.get(1).send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{}});
+  sessions.get(1).send('A', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:()=>{}} });
   sessions.get(1).interrupt('red');
   const next=setup(db);
   next.sessions.resumePending();
@@ -5221,7 +5220,7 @@ test('стоп ответа сохраняется после перезапус
 test('явная остановка отправки отменяет A даже после стопа ответа',async()=>{
   const {db,sessions,calls}=setup();
   const s=sessions.get(1);
-  s.send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{}});
+  s.send('A', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:()=>{}} });
   s.interrupt('red'); s.stop();
   expect(calls[0].options.stop.aborted).toBe(true);
   calls[0].end(false); await tick();
@@ -5234,11 +5233,11 @@ test('стоп ответа сохраняет A во время проверк�
   const s=sessions.get(1);
   const gate=Promise.withResolvers<null>();
   Object.assign(s,{switches:{pending:()=>null,source:()=>undefined,requiresRoute:()=>true,check:()=>gate.promise}});
-  s.send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+  s.send('A', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:()=>{},steer:true} });
   expect(calls).toHaveLength(0);
   expect(s.interrupt('red')).toBe(true);
   Object.assign(s,{switches:undefined});
-  s.send('B',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+  s.send('B', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:()=>{},steer:true} });
   gate.resolve(null);
   calls[0].start();
   expect(calls[0].options.interrupt.aborted).toBe(true);
@@ -5252,7 +5251,7 @@ test('стоп ответа сохраняет неопределённость 
   const {sessions,calls}=setup();
   const s=sessions.get(1);
   const a=crypto.randomUUID();
-  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  const send=(text:string,id:string)=>s.send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer:()=>{},steer:true} });
   send('A',a);
   s.interrupt('red');
   send('B',crypto.randomUUID());
@@ -5291,7 +5290,7 @@ test('стоп ответа ограничивает зависание до п�
   const {db,sessions,calls}=setup();
   const s=sessions.get(1);
   try {
-    const send=(text:string)=>s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+    const send=(text:string)=>s.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:()=>{},steer:true} });
     send('A');
     const hung=calls[0];
     hung.options.stop.addEventListener('abort',()=>hung.end(false),{once:true});
@@ -5315,7 +5314,7 @@ test('стоп ответа при исчерпанном бюджете зап�
   const {db,sessions,calls}=setup();
   const s=sessions.get(1);
   try {
-    const send=(text:string)=>s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+    const send=(text:string)=>s.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:()=>{},steer:true} });
     send('A');
     db.run("UPDATE pending_messages SET images=json_set(images,'$.launchCount',3)");
     calls[0].options.stop.addEventListener('abort',()=>calls[0].end(false),{once:true});
@@ -5334,7 +5333,7 @@ test('Чистый чат — адресный ответ, вложение и �
   const {db,sessions,calls} = setup();
   sessions.setExperimentalMode(true);
   const main = sessions.get(1);
-  const send = (text:string) => main.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+  const send = (text:string) => main.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   const page = () => chatPage(db,1,undefined,undefined,true).messages;
   send('Покажи файл');
   expect(calls[0].options.systemPrompt).toContain('Включён чистый чат');
@@ -5360,7 +5359,7 @@ test('Чистый чат — исполнитель не создаёт стр�
   const {db,sessions,calls,published} = setup();
   sessions.setExperimentalMode(true);
   const main = sessions.get(1);
-  main.send('Проверка', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+  main.send('Проверка', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
   calls[0].start();
   const marker = 'подмена-9217';
   for (const type of ['user','skill_request','skill_result','sudo_request','sudo_result',
@@ -5394,7 +5393,7 @@ test('Чистый чат — два сбоя после приёма имеют
   const ids = Array.from({length:3},()=>crypto.randomUUID());
   try {
     for (const [i,id] of ids.entries()) {
-      main.send('Запрос '+i, [], false, false, undefined, [], id, undefined, false, true);
+      main.send('Запрос '+i, [], { inputFiles: [], clientMessageId: id, ownerInput: true });
       calls[i].start();
       if (!i) calls[i].fail(new Error('private trace'));
       else if (i===1) {
@@ -5416,7 +5415,7 @@ test('Чистый чат скрывает обычный финал прежн�
   const path=join(dir,'test.sqlite');
   const {db,sessions,calls}=setup(openDatabase(path));
   try {
-    sessions.get(1).send('Вопрос', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+    sessions.get(1).send('Вопрос', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
     calls[0].start();
     calls[0].answer('Прежний финал');
     await tick();
@@ -5472,7 +5471,7 @@ for (const outcome of ['crash','empty','fallback']) test('Чистый чат �
   sessions.setExperimentalMode(true);
   const main=sessions.get(1);
   const ids=Array.from({length:4},()=>crypto.randomUUID());
-  const send=(i:number)=>main.send('Запрос '+i,[],false,false,undefined,[],ids[i],undefined,false,{steer:true});
+  const send=(i:number)=>main.send('Запрос '+i, [], { inputFiles: [], clientMessageId: ids[i], ownerInput: {steer:true} });
   const ack=Promise.withResolvers<'accepted'>();
   const received:string[]=[];
   try {
@@ -5503,7 +5502,7 @@ for (const stage of ['waiting','dispatched','accepted'] as const) test('Чист
   sessions.setExperimentalMode(true);
   const s=sessions.get(1);
   const a=crypto.randomUUID(), b=crypto.randomUUID();
-  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  const send=(text:string,id:string)=>s.send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer:()=>{},steer:true} });
   send('A',a);
   const first=calls[0];
   first.options.onSessionId('test-A');
@@ -5536,7 +5535,7 @@ test('Чистый чат — делегирование с NO_REPLY и стар
   const {db,sessions,calls,published}=setup();
   sessions.setExperimentalMode(true);
   const main=sessions.get(1),id=crypto.randomUUID();
-  main.send('Проверь',[],false,false,undefined,[],id,undefined,false,true);
+  main.send('Проверь', [], { inputFiles: [], clientMessageId: id, ownerInput: true });
   calls[0].start();
   main.beginDelegation();
   main.delegationRecorder()!(2,'dispatching',9778);
@@ -5591,7 +5590,7 @@ test('Сбой первой записи, второй ответ и поздн�
   const {db,sessions,calls}=setup();
   sessions.setExperimentalMode(true);
   const main=sessions.get(1);
-  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  const send=(text:string)=>main.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {steer:true} });
   send('Задача');
   calls[0].start();
   const ack=Promise.withResolvers<'accepted'>();
@@ -6039,7 +6038,7 @@ for (const cancel of [true,false]) test('Сверка поручения А пр
   await tick();
   calls[1].start();
   const secretary=sessions.get(1);
-  secretary.send('Запрос Б',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  secretary.send('Запрос Б', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   await tick();
   calls[2].start();
   const sourceB=secretary.requestSource;
@@ -6175,7 +6174,7 @@ test('Android trust: только новый прямой текст с ключ
   const info = () => mcp.execute('android_action',{action:'capabilities'});
   const request = 'Открой на телефоне каталог';
   function send(peer:typeof pc, key?:string, text=request, id=crypto.randomUUID(), images:unknown[]=[]) {
-    main.send(text,images,false,false,undefined,[],id,undefined,false,{peer,androidRegistration:key,steer:true});
+    main.send(text, images, { inputFiles: [], clientMessageId: id, ownerInput: {peer,androidRegistration:key,steer:true} });
   }
   async function check(available:boolean) {
     const call = calls.at(-1)!;
@@ -6342,10 +6341,15 @@ async function queuedUpdate() {
   const restored=setup(db);
   verifyUpdate(db,ticket,sha);
   const target=restored.sessions.get(worker.id);
-  spyOn(target,'enqueueAssignment').mockImplementation((_mode,text,parent,commit)=>{
-    target.queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},route:ReportRoute.Secretary,commit});
+  spyOn(target,'enqueueAssignment').mockImplementation((_mode,text,parent,claim)=>{
+    target.queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},route:ReportRoute.Secretary,...claim});
   });
-  reconcileAssignments(restored.sessions);
+  db.run(`CREATE TEMP TRIGGER require_protected_resume BEFORE INSERT ON pending_messages
+    WHEN NEW.launch_failures != -3 OR json_extract(NEW.images,'$.updateFailures') IS NOT 0
+      OR json_extract(NEW.images,'$.updateTicket') IS NULL
+    BEGIN SELECT RAISE(ABORT,'Продолжение без защиты от отката'); END`);
+  try { reconcileAssignments(restored.sessions); }
+  finally { db.run('DROP TRIGGER require_protected_resume'); }
   return {db,target,sha,ticket};
 }
 
@@ -6485,7 +6489,7 @@ test('Стоп: срочная смена хода обновляет цель �
   const s=sessions.get(1);
   s.send('first'); calls[0].start();
   const old=s.interruptTarget;
-  s.send('urgent',[],true);
+  s.send('urgent', [], { immediate: true });
   calls[0].end(false); await tick();
   const current=sessions.list().find(row=>row.id===1)!.interruptTarget;
   expect(current).toBeString();
@@ -6501,7 +6505,7 @@ async function automaticReports(count:number) {
   const env=setup();
   const {sessions,calls,create,db}=env;
   const secretary=sessions.get(1);
-  secretary.send('MAIN',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  secretary.send('MAIN', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   calls[0].start();
   const root=secretary.requestSource!;
   const specialists=[];
@@ -6555,7 +6559,7 @@ for (const scenario of ['lost','cancel','other']) test('steer: совмести�
   let current=calls[0];
   if (scenario==='other') {
     current.answer('NO_REPLY'); await tick();
-    secretary.send('OTHER',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    secretary.send('OTHER', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     await tick(); current=calls[2]; current.start();
   }
   let sent=0;

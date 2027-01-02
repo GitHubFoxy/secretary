@@ -37,7 +37,7 @@ function fixture(supported = true, model?: SummaryTurn) {
   const skills = sessions.facts.skills;
   skills.decide('enable',0,0);
   const send = (text:string, id = crypto.randomUUID(), voice = false, immediate = false, owner = true) =>
-    parent.send(text,[],immediate,voice,undefined,[],id,undefined,false,owner);
+    parent.send(text, [], { immediate, voice, inputFiles: [], clientMessageId: id, ownerInput: owner });
   const begin = (text:string, accept = true) => {
     const count = calls.length;
     send(text);
