@@ -15,6 +15,9 @@
   const retries = $derived(clean ? [] : sessions.filter(s => s.harnessRetry && (s.id === sessionId || (sessionId === 1 && s.parent_id != null && !s.hidden && !s.internal))));
   const offers = $derived(chatOffers(sessions, sessionId, clean));
   setContext('reportState', () => reportState);
+  setContext('noticeChat', id => connected && id !== sessionId
+    ? sessions.find(s => s.id === id && !s.hidden && !s.internal && !s.orphaned_worker)
+    : undefined);
   let scroller = $state();
   let content = $state();
   let pinned = $state(true);

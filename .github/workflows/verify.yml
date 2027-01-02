@@ -65,6 +65,8 @@ jobs:
           CHROMIUM="$(command -v google-chrome)" SHOTS="$RUNNER_TEMP/header-shots/scroll" node "$RUNNER_TEMP/header/send-scroll.cjs" "$RUNNER_TEMP/header-build"
           cp web/browser-tests/phone-launch.cjs "$RUNNER_TEMP/header/"
           CHROMIUM="$(command -v google-chrome)" CHAT_ONLY=1 node "$RUNNER_TEMP/header/phone-launch.cjs" "$RUNNER_TEMP/header-build"
+          cp web/browser-tests/notice-chat.cjs "$RUNNER_TEMP/header/"
+          CHROMIUM="$(command -v google-chrome)" node "$RUNNER_TEMP/header/notice-chat.cjs" "$RUNNER_TEMP/header-build"
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'pull_request'
         with:
