@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
+import { archiveEvents } from '../server/archive-events';
 import { canonicalRegularSource } from '../server/sqlite-files';
 import { Database } from 'bun:sqlite';
 import { openDatabase } from '../server/database';
 import {
-  archiveEvents, eventArchiveStatus, hasEventArchive, restoreArchivedEvents, verifyEventArchive,
+  eventArchiveStatus, hasEventArchive, restoreArchivedEvents, verifyEventArchive,
 } from '../server/event-archive';
 import { compressBackup, restoreBackupArchive, verifyBackupArchive } from '../server/backup-archive';
 import { compactDatabase } from '../server/sqlite-compact';

@@ -1,4 +1,4 @@
-import { archiveEvents } from './event-archive';
+import { archiveEvents } from './archive-events';
 import {prepareFolder} from './new-folder';
 import {existsSync,symlinkSync} from 'node:fs';
 import { createDispatcher, dispatcherFor } from './mcp-dispatcher';

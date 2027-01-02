@@ -1,10 +1,11 @@
+import { archiveEvents } from './archive-events';
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, writeEvent } from './database';
-import { archiveEvents, eventById, restoreArchivedEvents, verifyEventArchive } from './event-archive';
+import { eventById, restoreArchivedEvents, verifyEventArchive } from './event-archive';
 import { compactDatabase } from './sqlite-compact';
 
 function sha(path: string) {

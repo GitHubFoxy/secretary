@@ -1,3 +1,4 @@
+import { archiveEvents } from './archive-events';
 import { receivedMessage } from './message-receipts';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -16,7 +17,7 @@ import { receiptFields } from './notification-log';
 import { checkEvidence, prepareWatch } from './assignment-watch';
 import { dismissPreference, preferences } from './commitments';
 import {
-  archiveEvents, deleteArchivedEvents, eventArchiveStatus, eventById, eventRows, eventTime,
+  deleteArchivedEvents, eventArchiveStatus, eventById, eventRows, eventTime,
   hasEventArchive, hasSessionEvents, maxEventRowid, restoreArchivedEvents, verifyEventArchive,
 } from './event-archive';
 
