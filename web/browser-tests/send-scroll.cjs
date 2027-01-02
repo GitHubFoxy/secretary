@@ -3,12 +3,16 @@ const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-async function check(page) {
+async function check(page, clean, width) {
+  page.setDefaultTimeout(8000);
+  const status = status => socket.send(JSON.stringify({type:'sessions', sessions:[
+    {id:1, secretary:true, name:'Secretary', status, harness:'codex'}
+  ]}));
   let releaseOlder;
   const older = new Promise(resolve => releaseOlder = resolve);
   let requested;
   const requestOlder = new Promise(resolve => requested = resolve);
-  const history = Array.from({length:40}, (_, i) => ({kind:'agent', cursor:i+11, text:'История ' + i}));
+  const history = Array.from({length:40}, (_, i) => ({kind:'agent', cleanVisible:true, cursor:i+11, text:'История ' + i}));
   let socket, sent;
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
@@ -23,17 +27,17 @@ async function check(page) {
       if (c.type === 'read' && c.before) {
         requested();
         await older;
-        const messages = Array.from({length:10}, (_,i)=>({kind:'agent',cursor:i+1,text:'Старое '+i}));
+        const messages = Array.from({length:10}, (_,i)=>({kind:'agent',cleanVisible:true,cursor:i+1,text:'Старое '+i}));
         ws.send(JSON.stringify({type:'reply',requestId:c.requestId,messages,queue:[],hasMore:false}));
         return;
       }
       ws.send(JSON.stringify({type:'reply', requestId:c.requestId, messages:history, queue:[], text:'', hasMore:true}));
     });
-    ws.send(JSON.stringify({type:'hello', optimisticMessages:1}));
+    ws.send(JSON.stringify({type:'hello', optimisticMessages:1, agentPreview:1, experimentalMode:clean}));
     ws.send(JSON.stringify({type:'sessions', sessions:[{id:1, secretary:true, name:'Secretary', status:'idle', harness:'codex'}]}));
   });
   let cursor = history.at(-1).cursor;
-  const append = message => socket.send(JSON.stringify({type:'message', sessionId:1, message:{...message, cursor:++cursor}}));
+  const append = message => socket.send(JSON.stringify({type:'message', sessionId:1, message:{cleanVisible:true, ...message, cursor:++cursor}}));
   await page.goto('http://localhost/');
   const list = page.locator('[aria-live="polite"].overflow-y-auto');
   const send = async text => {
@@ -47,20 +51,106 @@ async function check(page) {
   }, text);
   const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await page.emulateMedia({reducedMotion:'reduce'});
+  const ack = images => {
+    status('running');
+    append({kind:'user', text:sent.text, clientMessageId:sent.clientMessageId, images});
+  };
+  const finish = async text => {
+    append({kind:'agent', text});
+    status('idle');
+    await settle();
+  };
+  const shot = stage => process.env.SHOTS && page.screenshot({
+    path:path.join(process.env.SHOTS, [width, clean ? 'messenger' : 'regular', stage].join('-')+'.png')
+  });
+  const inContext = async text => {
+    await settle();
+    const y = await gap(text);
+    assert.ok(y > 100 && y < await list.evaluate(s => s.clientHeight), text+' y='+y);
+    assert.ok(await list.evaluate(s => parseFloat(s.firstElementChild.style.marginBottom) < s.clientHeight / 2));
+  };
   await send('Первый вопрос');
-  assert.ok(Math.abs(await gap('Первый вопрос') - 12) <= 1);
-  append({kind:'user', text:sent.text, clientMessageId:sent.clientMessageId});
+  await inContext('Первый вопрос');
+  ack();
+  socket.send(JSON.stringify({type:'agent_preview', sessionId:1, text:'Первые слова'}));
+  if (!clean) await page.getByText('Первые слова').waitFor();
+  await inContext('Первый вопрос');
+  await shot('stream');
   append({kind:'agent', text:'Начало ответа'});
   await page.getByText('Начало ответа').waitFor();
-  await page.setViewportSize({width:390, height:480});
+  await inContext('Первый вопрос');
+  status('idle');
+  await settle();
+  assert.ok(Math.abs(await gap('Первый вопрос') - 12) <= 1);
+  await shot('short');
+  await page.setViewportSize({width, height:480});
   await list.locator('[data-message]').first().evaluate(row => row.style.height = '300px');
   await settle();
   assert.ok(Math.abs(await gap('Первый вопрос') - 12) <= 1);
   assert.ok(await gap('Начало ответа') < await list.evaluate(s => s.clientHeight - 100));
-  append({kind:'agent', text:'Продолжение '.repeat(400)});
-  await page.getByText(/Продолжение/).waitFor();
+  await page.setViewportSize({width, height:800});
   await settle();
-  assert.ok(Math.abs(await gap('Первый вопрос') - 12) <= 1);
+
+  const before = await list.evaluate(s => {
+    s.dispatchEvent(new WheelEvent('wheel', {deltaY:-100}));
+    return s.scrollTop -= 100;
+  });
+  await settle();
+  await send('После короткого ответа');
+  await settle();
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - before) <= 1);
+  ack();
+  await finish('Уточнение');
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - before) <= 1);
+  await list.evaluate(s => s.scrollTop = s.scrollHeight);
+  await settle();
+
+  let release;
+  const delayed = new Promise(resolve => release = resolve);
+  await page.route('**/late.svg', async route => {
+    await delayed;
+    await route.fulfill({contentType:'image/svg+xml', body:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180"><rect width="300" height="180" fill="teal"/></svg>'});
+  });
+  await send('Подпись фото');
+  ack([{url:'/late.svg',type:'image/png',name:'test.png'}]);
+  await inContext('Подпись фото');
+  await finish('Продолжение '.repeat(400));
+  await page.getByText(/Продолжение/).waitFor();
+  assert.ok(Math.abs(await gap('Подпись фото') - 12) <= 1);
+  release();
+  await page.waitForFunction(() => document.querySelector('img[src*="late.svg"]')?.naturalWidth > 0);
+  await settle();
+  assert.ok(Math.abs(await gap('Подпись фото') - 12) <= 1);
+  await shot('photo');
+  await list.evaluate(s => { s.scrollTop = s.scrollHeight; });
+  await settle();
+  await send('Остановка');
+  ack();
+  status('interrupted');
+  await settle();
+  await finish('Поздний ответ');
+  await inContext('Остановка');
+  await send('Ручная прокрутка');
+  ack();
+  await settle();
+  const manual = await list.evaluate(s => {
+    s.dispatchEvent(new WheelEvent('wheel', {deltaY:-300}));
+    return s.scrollTop -= 300;
+  });
+  await settle();
+  await finish('После прокрутки');
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - manual) < 1);
+  await send('Из истории');
+  ack();
+  await finish('Ответ на уточнение');
+  await page.waitForTimeout(500);
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - manual) < 1);
+  if (clean) return;
+  const bottom = async () => {
+    await list.evaluate(s => s.scrollTop = s.scrollHeight);
+    await settle();
+  };
+  await bottom();
 
   const visit = async section => {
     await page.getByRole('button', {name:'Список сессий'}).click();
@@ -106,6 +196,10 @@ async function check(page) {
   await settle();
   assert.ok(Math.abs((await first.boundingBox()).y - y) <= 1);
 
+  await bottom();
+  await send('Второй вопрос');
+  ack();
+  await settle();
   await page.emulateMedia({reducedMotion:'no-preference'});
   await list.evaluate(s => {
     s.addEventListener('scroll', () => {
@@ -114,7 +208,7 @@ async function check(page) {
       s.dataset.stopped = s.scrollTop;
     }, {once:true});
   });
-  await send('Второй вопрос');
+  await finish('Второй ответ');
   await page.waitForSelector('[data-stopped]');
   const stopped = Number(await list.getAttribute('data-stopped'));
   assert.ok(await gap('Второй вопрос') > 113);
@@ -123,7 +217,10 @@ async function check(page) {
   await page.waitForTimeout(500);
   assert.equal(await list.evaluate(s => s.scrollTop), stopped);
 
+  await bottom();
   await send('Третий вопрос');
+  ack();
+  await finish('Третий ответ');
   await page.waitForFunction(() => {
     const row = [...document.querySelectorAll('[data-message]')].find(el => el.textContent.includes('Третий вопрос'));
     const list = row.closest('[aria-live="polite"]');
@@ -132,13 +229,15 @@ async function check(page) {
 }
 
 (async () => {
-  const browser = await chromium.connectOverCDP(process.argv[3]);
-  const context = await browser.newContext({serviceWorkers:'block', viewport:{width:390,height:844}});
+  const browser = process.argv[3] ? await chromium.connectOverCDP(process.argv[3])
+    : await chromium.launch({chromiumSandbox:true, executablePath:process.env.CHROMIUM});
   try {
-    await check(await context.newPage());
+    for (const width of [360,1280]) for (const clean of [true,false]) {
+      console.log({width,clean});
+      const context = await browser.newContext({serviceWorkers:'block', viewport:{width,height:800}});
+      try { await check(await context.newPage(), clean, width); }
+      finally { await context.close(); }
+    }
     console.log('PASS send scroll');
-  } finally {
-    await context.close();
-    await browser.close();
-  }
+  } finally { await browser.close(); }
 })();

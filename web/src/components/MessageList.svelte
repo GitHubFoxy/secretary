@@ -20,6 +20,7 @@
   let pinned = $state(true);
   let loading = false;
   let replyAnchor, readingTop;
+  let awaitingAnswer = false;
   let sentRow;
   let sendAnchor;
   const topGap = 12;
@@ -33,6 +34,7 @@
   }
   onDestroy(cancelFlight);
   function releaseAnchor() {
+    awaitingAnswer = false;
     readingTop = undefined;
     replyAnchor = null;
     sendAnchor = null;
@@ -199,12 +201,26 @@
   let availableHeight;
   function layout() {
     if (!scroller || !content) return;
-    if (scrollRequest && !sentRow?.isConnected) {
+    if (awaitingAnswer && connected && historyLoaded && !historyLoading) {
+      const status = sessions.find(s => s.id === sessionId)?.status;
+      const question = messages.findLastIndex(m => m.kind === 'user' && m.key === scrollRequest && !m.cleanLocal);
+      if (question >= 0 && status && status !== 'running') {
+        const after = messages.slice(question + 1);
+        if (status !== 'idle' || after.some(m => m.kind === 'user' || m.kind === 'error')) {
+          awaitingAnswer = false;
+        } else if (after.some(m => m.kind === 'agent' && m.text?.trim() &&
+            !m.progress && !m.service && !m.report && !m.reportId && !m.live)) {
+          awaitingAnswer = false;
+          sendAnchor = 'waiting';
+        }
+      }
+    }
+    if (scrollRequest && sendAnchor && !sentRow?.isConnected) {
       sentRow = content.querySelector(`[data-message="${CSS.escape(scrollRequest)}"]`);
     }
-    // Место под вопросом постепенно занимает ответ. После ручной прокрутки
+    // Запас нужен только для короткого готового ответа. После ручной прокрутки
     // сохраняем запас, иначе браузер сам сдвинет scrollTop к новому низу.
-    const reserve = sentRow
+    const reserve = sentRow?.isConnected
       ? scroller.clientHeight - topGap - (content.getBoundingClientRect().bottom - sentRow.getBoundingClientRect().top)
       : 0;
     content.style.marginBottom = Math.max(bottomInset + 24, reserve) + 'px';
@@ -224,15 +240,27 @@
   }
 
   $effect(() => {
-    sentRow = null;
     if (scrollRequest) {
-      releaseAnchor();
-      sendAnchor = 'waiting';
-    } else sendAnchor = null;
+      // Решение принимаем при отправке. Возврат вниз не возобновляет отменённый переход.
+      const following = untrack(() => pinned || !!sendAnchor);
+      if (following) {
+        releaseAnchor();
+        sentRow = null;
+      }
+      awaitingAnswer = following;
+    } else {
+      awaitingAnswer = false;
+      if (sendAnchor) releaseAnchor();
+      sentRow = null;
+    }
   });
   $effect(() => {
     void messages;
     void scrollRequest;
+    void sessions;
+    void connected;
+    void historyLoaded;
+    void historyLoading;
     void bottomInset;
     if (scroller && content) untrack(layout);
   });
