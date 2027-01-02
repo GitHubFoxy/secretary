@@ -401,9 +401,14 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
     case 'error':
       if (!message.clientMessageIds?.length) return null;
       break;
+    case 'artifact':
     case 'visual':
-      if (event.type !== 'visual' || event.system || event.report || event.reportId || event.reportText != null || event.progress ||
-          typeof message.title !== 'string' || !message.title.trim() || typeof message.html !== 'string' || !message.html.trim()) return null;
+      if (event.system || event.report || event.reportId || event.reportText != null || event.progress ||
+          typeof message.title !== 'string' || !message.title.trim()) return null;
+      if (message.kind === 'artifact') {
+        if (event.type !== 'html_document' || typeof message.id !== 'string' || !message.id.trim() ||
+            !Number.isSafeInteger(message.version) || message.version < 1) return null;
+      } else if (event.type !== 'visual' || typeof message.html !== 'string' || !message.html.trim()) return null;
       break;
     case 'skill': case 'secret': case 'sudo': break;
     default: return null;

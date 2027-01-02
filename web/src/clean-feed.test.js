@@ -256,3 +256,12 @@ for (const failedKind of ['preparing', 'voice']) {
     });
   }
 }
+
+test('preview_html требует метку Host и не дублируется в истории', () => {
+  const card = row('artifact',{id:crypto.randomUUID(),title:'Документ',version:2});
+  const rows = feed([card,card]);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({kind:'artifact',id:card.id,title:card.title,version:2});
+  for (const extra of [{cleanVisible:false},{system:true},{reportId:'id'},{title:''},{version:0},{id:''}])
+    expect(feed([{...card,...extra}])).toEqual([]);
+});
