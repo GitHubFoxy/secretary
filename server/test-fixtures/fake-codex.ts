@@ -9,6 +9,8 @@ let busy = '';
 let prompt: string | undefined;
 let model: string | undefined;
 
+if (process.platform === 'win32')
+  process.stdin.on('end', () => appendFileSync('eof.log', 'closed\n'));
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;

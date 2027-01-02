@@ -80,6 +80,7 @@ export const codexTurn: Turn = async (options, text, images) => {
     preview = undefined;
   }
   let finished = false;
+  let succeeded = false;
   let steering = false;
   let hasImages = images.length > 0;
   const pending = new Set<Promise<unknown>>();
@@ -94,15 +95,20 @@ export const codexTurn: Turn = async (options, text, images) => {
   function complete(message: Completion) {
     finished = true;
     disableSteer();
-    finish(message.params.turn.status === 'completed');
+    succeeded = message.params.turn.status === 'completed';
+    finish(succeeded);
     options.onEvent(message);
   }
   const vmStop = new AbortController();
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
+    outputClosed: harness.outputClosed,
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
+      if (process.platform === 'win32' && message.method === 'item/completed' &&
+          message.params?.item?.type === 'commandExecution' && message.params.item.status === 'declined')
+        console.warn('Codex Windows: commandExecution declined');
       if (options.vmExec && message.method==='item/tool/call') {
         const signal=AbortSignal.any([options.stop,options.interrupt,vmStop.signal]);
         void vmCall(message.params, options.vmExec, signal).then(result=>harness.write({id:message.id,result}));
@@ -160,6 +166,16 @@ export const codexTurn: Turn = async (options, text, images) => {
     const thread = options.resumeId
       ? await request('thread/resume', { threadId: options.resumeId, ...(options.vmExec?{sandbox:'read-only',approvalPolicy:'never'}:{}), model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
+    if (process.platform === 'win32') {
+      const policy = thread.approvalPolicy;
+      const sandbox = thread.sandbox?.type;
+      console.info('Codex Windows', {
+        thread: options.resumeId ? 'resume' : 'start',
+        approval: ['never','on-request','untrusted','on-failure'].includes(policy) ? policy : policy?.granular ? 'granular' : 'unknown',
+        sandbox: ['readOnly','workspaceWrite','dangerFullAccess','externalSandbox'].includes(sandbox) ? sandbox : 'unknown',
+        vm: !!options.vmExec,
+      });
+    }
     if (options.vmExec && thread.sandbox?.type!=='readOnly') throw Error('Codex не подтвердил ограничения основной машины');
     if ((options.ephemeralFrames || options.assignmentCheck) && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
         thread.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false))
@@ -213,7 +229,8 @@ export const codexTurn: Turn = async (options, text, images) => {
       if (early) complete(early);
       else if (started.turn.status && started.turn.status !== 'inProgress') {
         finished = true;
-        finish(started.turn.status === 'completed');
+        succeeded = started.turn.status === 'completed';
+        finish(succeeded);
       }
     });
     onAbort(options.interrupt, () => {
@@ -282,7 +299,8 @@ export const codexTurn: Turn = async (options, text, images) => {
       })]);
       clearTimeout(timer);
     }
-    await harness.close();
+    const graceful = process.platform === 'win32' && succeeded && !options.interrupt.aborted && !options.stop.aborted;
+    await harness.close(graceful);
     await done;
   }
 };

@@ -101,8 +101,10 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
   // The journal keeps the whole stderr; the owner sees its end when the harness dies.
   let stderrTail = '';
   const decoder = new TextDecoder();
-  const stderr = (async () => { for await (const chunk of child.stderr) { if (ephemeralFrames) continue; process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
+  const output = new AbortController();
+  const stderr = (async () => { for await (const chunk of outputChunks(child.stderr, output.signal)) { if (ephemeralFrames) continue; process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
   let closed = false;
+  let closing: Promise<void> | undefined;
   let deadline: Timer | undefined;
   // After the harness exits its process group lives on while any tool it started does, and Linux does not reuse
   // a pid that is still a process group id, so the group kill below still reaches leftovers and nothing else.
@@ -114,29 +116,67 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
     }
     child.kill('SIGKILL');
   };
+  async function shutdown(graceful: boolean) {
+    clearTimeout(deadline);
+    if (graceful && child.exitCode === null && child.signalCode === null) {
+      // On Windows a forced stop can also terminate GUI processes launched by the CLI.
+      const timeout = setTimeout(kill, 1500);
+      try {
+        try { await child.stdin.end(); }
+        catch { kill(); }
+        await child.exited;
+      } finally { clearTimeout(timeout); }
+    } else kill();
+    closed = true;
+    // A Windows GUI descendant can keep both pipes open indefinitely. All turn ACKs
+    // are settled before graceful close, so release our readers without killing it.
+    if (graceful) output.abort();
+    if (await cleanup) throw new WorkerPressure('OOM');
+  }
   onAbort(stop, kill);
   onAbort(interrupt, () => { deadline = setTimeout(kill, harnessTiming.interruptDeadlineMs); });
   return {
-    child,
+    child, outputClosed: output.signal,
     write(message: object) { try { child.stdin.write(JSON.stringify(message) + '\n'); child.stdin.flush(); } catch {} },
     async failure(name: string) {
       // A tool the harness started may still hold stderr open, so the tail is read only briefly after exit.
       await child.exited; await Promise.race([stderr, Bun.sleep(200)]);
       return new Error(`${name} завершился с кодом ${child.exitCode}${stderrTail.trim() ? `: ${stderrTail.trim()}` : ''}`);
     },
-    async close() {
-      clearTimeout(deadline);
-      kill();
-      closed = true;
-      if (await cleanup) throw new WorkerPressure('OOM');
+    close(graceful = false) {
+      // EOF may itself trigger onEof -> close. Share one shutdown and keep stop immediate.
+      return closing ??= shutdown(graceful);
     },
   };
 }
 
-export async function readJsonLines(stream: ReadableStream<Uint8Array>, onLine: (message: any) => void | boolean) {
+function outputChunks(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+  return signal && process.platform === 'win32' ? readUntilClosed(stream, signal) : stream;
+}
+
+async function* readUntilClosed(stream: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  const reader = stream.getReader();
+  const cancel = () => reader.releaseLock();
+  onAbort(signal, cancel);
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      yield chunk.value;
+    }
+  } catch (error) {
+    // releaseLock rejects a pending read without cancelling the underlying pipe.
+    if (!signal.aborted) throw error;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+}
+
+export async function readJsonLines(stream: ReadableStream<Uint8Array>, onLine: (message: any) => void | boolean, signal?: AbortSignal) {
   const decoder = new TextDecoder();
   let buffer = '';
-  for await (const chunk of stream) {
+  for await (const chunk of outputChunks(stream, signal)) {
     buffer += decoder.decode(chunk, { stream: true });
     let end: number;
     while ((end = buffer.indexOf('\n')) >= 0) {

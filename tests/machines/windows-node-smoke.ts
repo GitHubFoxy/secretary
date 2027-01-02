@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { jsonRpc } from '../../server/json-rpc';
 import { Nodes } from '../../server/nodes';
 import { spawnHarness } from '../../server/harness';
 import { validFolder } from '../../web/src/thread-form.js';
@@ -47,6 +48,7 @@ if (mode === '--probe') {
 
   try {
     await checkStop(home);
+    await inheritedPipes(home);
   } catch (error) {
     console.error('Ошибка проверки остановки CLI',error);
     process.exitCode = 1;
@@ -160,6 +162,8 @@ async function roundtrip(home: string) {
         assert.deepEqual(events, ['dispatch', 'codex-thread', 'accepted', 'ANSWER ' + text]);
       }
       await deliver('first');
+      assert.equal(readFileSync(join(folder,'eof.log'),'utf8'), 'closed\n', 'Expected EOF after completed turn');
+      console.log({ completedTurnClosedStdin: true });
       console.log({ delivered: true, duplicateAgentRejected: true });
 
       const previous = hello;
@@ -202,6 +206,16 @@ async function roundtrip(home: string) {
 }
 
 async function checkStop(home: string) {
+  const stubborn = spawnHarness([process.execPath, '-e', 'setInterval(()=>{},1000)'], home, {
+    stop: new AbortController().signal, interrupt: new AbortController().signal,
+  });
+  const fallback = setTimeout(() => stubborn.child.kill(), 6000);
+  try {
+    const started = Date.now();
+    await stubborn.close(true);
+    assert(Date.now() - started < 5500, 'CLI ignored EOF and was not stopped');
+    assert(stubborn.child.exitCode !== null || stubborn.child.signalCode !== null);
+  } finally { clearTimeout(fallback); }
   // Independent of the Host handshake. The grandchild expires even if stop misses it.
   const stop = new AbortController();
   await Bun.write(join(home, 'tool.js'), `
@@ -229,4 +243,34 @@ async function checkStop(home: string) {
     console.log({ exited, continued });
     if (!exited || continued) process.exitCode = 1;
   } finally { await run.close(); }
+}
+
+// Use a native writer: test CLIs built with JS runtimes can reap their own
+// descendants before the inherited handle ever reaches this shutdown path.
+async function inheritedPipes(home:string) {
+  const run = spawnHarness([resolve('pipe-fixture.exe')],home,{
+    stop:new AbortController().signal,interrupt:new AbortController().signal,
+  });
+  const ready = Promise.withResolvers<string>();
+  const {done} = jsonRpc(run.child.stdout, message=>run.write(message),{
+    outputClosed:run.outputClosed, onMessage:message=>ready.resolve(message.method),
+  });
+  const limit = Promise.withResolvers<void>();
+  const timer = setTimeout(()=>limit.reject(Error('Windows CLI pipe deadline')),6000);
+  try {
+    assert.equal(await Promise.race([ready.promise,limit.promise]),'child/ready');
+    await Promise.race([run.close(true).then(()=>done),limit.promise]);
+    assert.equal(run.child.exitCode,0);
+    await Bun.write(join(home,'probe'),'check');
+    const alive = join(home,'alive');
+    for (let i=0; i<40 && !existsSync(alive); i++) await Bun.sleep(50);
+    assert(existsSync(alive),'child could not flush inherited stdout after CLI exit');
+    console.log({cliExited:true, rpcClosed:true, inheritedPipeOpen:true, descendantAliveAfterFinish:true});
+  } finally {
+    clearTimeout(timer);
+    await Bun.write(join(home,'release-child'),'');
+    await run.close();
+    for (let i=0; i<40 && !existsSync(join(home,'child-done')); i++) await Bun.sleep(50);
+  }
+  assert(existsSync(join(home,'child-done')),'fixture cleanup');
 }

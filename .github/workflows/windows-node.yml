@@ -31,6 +31,8 @@ jobs:
         run: bun test server/vm.test.ts server/vm-windows.test.ts
       - name: Validate drive paths and reject UNC and Unix paths
         run: bun tests/machines/windows-node-smoke.ts --probe
+      - name: Build native inherited pipe fixture
+        run: gcc tests/machines/pipe-fixture.c -o pipe-fixture.exe
       - name: Pair on loopback and stop a test process tree
         shell: pwsh
         run: |
