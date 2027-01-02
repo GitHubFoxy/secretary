@@ -21,12 +21,14 @@ function preparedKey(path, version, client) {
   return path + '?update=' + version + '&client=' + client;
 }
 
-async function updateShell(requested, client) {
+async function updateShell(requested, client, current) {
   const path = client ? new URL(client.url).pathname : '/';
   const manifest = await download('/build-version.json', ['application/json']);
   const {version, assets, htmlSha256} = await manifest.json();
   if (!uuid.test(version) || (requested !== undefined && requested !== version) || !Array.isArray(assets) || !assets.length)
     throw new Error('Unexpected build');
+
+  if (current && (await current.text()).includes(`<meta name="secretary-build" content="${version}">`)) return;
 
   const response = await download(path, ['text/html']);
   await verify(response, htmlSha256);
@@ -83,7 +85,12 @@ self.addEventListener('fetch', event => {
         }
         return fetch(event.request);
       }
+      // A focused composer can defer the tab's automatic update indefinitely.
+      // Refresh on explicit reload, keeping the last verified shell available offline.
       if (update === '') await updateShell().catch(() => {});
+      else if (update === null && ['reload', 'no-cache'].includes(event.request.cache)) {
+        await updateShell(undefined, null, await cache.match('/')).catch(() => {});
+      }
       if (uuid.test(update)) return (await cache.match('/?update=' + update)) || (await cache.match('/')) || Response.error();
       return (await cache.match('/')) || fetch(event.request);
     }));
