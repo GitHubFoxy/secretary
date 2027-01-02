@@ -126,7 +126,17 @@ async function check(page, clean, width) {
   await settle();
   await finish('После прокрутки');
   assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - manual) < 1);
+  await send('Из истории');
+  ack();
+  await finish('Ответ на уточнение');
+  await page.waitForTimeout(500);
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - manual) < 1);
   if (clean) return;
+  const bottom = async () => {
+    await list.evaluate(s => s.scrollTop = s.scrollHeight);
+    await settle();
+  };
+  await bottom();
 
   const visit = async section => {
     await page.getByRole('button', {name:'Список сессий'}).click();
@@ -172,6 +182,10 @@ async function check(page, clean, width) {
   await settle();
   assert.ok(Math.abs((await first.boundingBox()).y - y) <= 1);
 
+  await bottom();
+  await send('Второй вопрос');
+  ack();
+  await settle();
   await page.emulateMedia({reducedMotion:'no-preference'});
   await list.evaluate(s => {
     s.addEventListener('scroll', () => {
@@ -180,8 +194,6 @@ async function check(page, clean, width) {
       s.dataset.stopped = s.scrollTop;
     }, {once:true});
   });
-  await send('Второй вопрос');
-  ack();
   await finish('Второй ответ');
   await page.waitForSelector('[data-stopped]');
   const stopped = Number(await list.getAttribute('data-stopped'));
@@ -191,6 +203,7 @@ async function check(page, clean, width) {
   await page.waitForTimeout(500);
   assert.equal(await list.evaluate(s => s.scrollTop), stopped);
 
+  await bottom();
   await send('Третий вопрос');
   ack();
   await finish('Третий ответ');

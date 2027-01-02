@@ -241,8 +241,15 @@
 
   $effect(() => {
     sentRow = null;
-    releaseAnchor();
-    awaitingAnswer = !!scrollRequest;
+    if (scrollRequest) {
+      // Решение принимаем при отправке. Возврат вниз не возобновляет отменённый переход.
+      const following = untrack(() => pinned || !!sendAnchor);
+      releaseAnchor();
+      awaitingAnswer = following;
+    } else {
+      awaitingAnswer = false;
+      if (sendAnchor) releaseAnchor();
+    }
   });
   $effect(() => {
     void messages;
