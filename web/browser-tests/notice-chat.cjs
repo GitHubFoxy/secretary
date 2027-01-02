@@ -25,7 +25,6 @@ const assert = require('node:assert/strict');
       await page.routeWebSocket('**/ws',socket=>{
         const emit = e=>socket.send(JSON.stringify(e));
         live = () => {
-          stored = true;
           emit({type:'message',sessionId:1,message:{...notice,cursor:1}});
         };
         list = sessions=>emit({type:'sessions',sessions:[root,...sessions]});
@@ -44,6 +43,7 @@ const assert = require('node:assert/strict');
         await page.locator('#message').waitFor();
         live();
         await button.waitFor();
+        stored = true;
         await page.reload();
       }
       await button.waitFor();
