@@ -52,7 +52,7 @@ test.skipIf(process.platform!=='linux')('discover a worktree rule, transfer acro
    const query='Найди артефакт alpha в worktree ветки release.';
    async function ask(id:number,input:string,owner=true){
      const s=sessions.get(id);
-     s.send(input,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
+     s.send(input, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: owner });
      for(let i=0;i<100 && (s.busy||s.queue.length);i++)await Bun.sleep(2);
      expect(s.busy).toBe(false);
    }

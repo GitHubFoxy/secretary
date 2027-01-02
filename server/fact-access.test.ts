@@ -158,7 +158,7 @@ test('commitments: повтор предпочтения требует одоб
   const owner = sessions.get(1);
   const value = 'Я предпочитаю короткие ответы';
   for (let i=0;i<2;i++) {
-    owner.send(value,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    owner.send(value, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
     await Bun.sleep(0);
   }
   expect(facts.view(1).suggestions).toEqual([{value}]);
@@ -175,7 +175,7 @@ test('commitments: повтор предпочтения требует одоб
   facts.forget({...target(1),key:'стиль',version:facts.view(1).facts[0].version});
   expect(facts.view(1).suggestions).toEqual([]);
   expect(weekly(db,0).steps).toEqual([]);
-  owner.send('Новая просьба',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  owner.send('Новая просьба', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {} });
   expect(weekly(db,facts.afterEvent(1),undefined,Date.now()+3600000).steps[0].gap).toBe('stalled');
   await Bun.sleep(0);
 });
@@ -209,7 +209,7 @@ test('Личная память · только владелец, согласи
   let a=setup(path);
   const cards:any[]=[], peer=(m:any)=>cards.push(m), stranger=()=>{};
   const ask=(text:string,id=crypto.randomUUID())=>{
-    a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+    a.sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer} });
     return cards.at(-1);
   };
   const decide=(card:any,confirm=true)=>a.facts.ownerMemory.decide(peer,card.token,confirm,markdown);
@@ -249,19 +249,19 @@ test('Личная память · контекст одной прямой ре
   const a=setup(), cards:any[]=[], spoken:string[]=[];
   const peer=(m:any)=>cards.push(m);
   const session=a.sessions.get(1);
-  session.send('Предпочитаю короткие ответы',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+  session.send('Предпочитаю короткие ответы', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer} });
   await Bun.sleep(0);
-  session.send('Запомни это',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+  session.send('Запомни это', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer} });
   expect(cards.at(-1).value).toBe('Предпочитаю короткие ответы');
   const controller=new AbortController();
   const target=Object.assign(()=>{},{signal:controller.signal,localReply:(s:string)=>spoken.push(s)});
   const callId=crypto.randomUUID();
-  session.send('Запомни цвет: синий',[],false,true,target,[],crypto.randomUUID(),callId,false,{peer});
+  session.send('Запомни цвет: синий', [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: crypto.randomUUID(), callId, ownerInput: {peer} });
   expect(spoken).toHaveLength(1);
   expect(spoken[0]).toContain('подтверждения');
   a.facts.ownerMemory.decide(peer,cards.at(-1).token,true,markdown);
   expect(spoken.at(-1)).toBe('Запомнил.');
-  session.send('Забудь цвет',[],false,true,target,[],crypto.randomUUID(),callId,false,{peer});
+  session.send('Забудь цвет', [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: crypto.randomUUID(), callId, ownerInput: {peer} });
   controller.abort();
   expect(()=>a.facts.ownerMemory.decide(peer,cards.at(-1).token,true,markdown)).toThrow();
   expect(a.facts.ownerFacts().facts).toHaveLength(1);
@@ -298,7 +298,7 @@ test('Быстрый доступ · только на устройстве от
       'Смени голос':'calls', 'Открой настройки чата':'chat',
     })) {
       const id=crypto.randomUUID(), count=cards.length;
-      for(let i=0;i<2;i++) a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+      for(let i=0;i<2;i++) a.sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer} });
       expect(cards).toHaveLength(count+1);
       expect(cards.at(-1)).toMatchObject({type:'ownerShortcut',destination});
     }
@@ -313,7 +313,7 @@ test('Память · просьба с отсылкой не попадает �
   try {
     const s=a.sessions.get(1);
     const id=crypto.randomUUID();
-    for(let i=0;i<2;i++) s.send('не делай так больше никогда запомни',[],false,false,undefined,[],id,undefined,false,{peer,steer:true});
+    for(let i=0;i<2;i++) s.send('не делай так больше никогда запомни', [], { inputFiles: [], clientMessageId: id, ownerInput: {peer,steer:true} });
     await Bun.sleep(10);
     expect(cards).toHaveLength(1);
     expect(cards[0]).toMatchObject({type:'ownerMemory',clarify:true});
@@ -358,7 +358,7 @@ test('Память · предпочтение в обычном разгово�
   let a=setup(path);
   const cards:any[]=[], peer=(m:any)=>cards.push(m);
   const send=async(text:string,id=crypto.randomUUID())=>{
-    a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer,steer:true});
+    a.sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer,steer:true} });
     await Bun.sleep(5);
   };
   try {
@@ -410,7 +410,7 @@ test('Память · отказ закрывает повтор из профи
   const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
   try {
     for(const text of ['Я работаю в выходные','Я живу в ожидании отпуска','Отвечай на русском','Отвечай на русском','Отвечай кратко','Пиши короче']){
-      a.sessions.get(1).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+      a.sessions.get(1).send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer} });
       await Bun.sleep(5);
     }
     expect(cards).toHaveLength(1);

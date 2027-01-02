@@ -82,7 +82,7 @@ async function bench(n:number,baseline:boolean) {
       const id = crypto.randomUUID();
       calls.length = 0;
       const start = performance.now();
-      session.send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+      session.send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer} });
       // Session завершает ход после публикации, даже при ошибке адаптера.
       const at = await reply.promise.finally(() => new Promise<void>(resolve => setImmediate(resolve)));
       assert.equal(turns, fast ? 0 : 1, 'Неверный маршрут: '+mode+' '+text);

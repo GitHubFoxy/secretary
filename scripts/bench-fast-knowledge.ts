@@ -87,7 +87,7 @@ async function bench(home: string) {
         const session = sessions.get(1);
         const id = crypto.randomUUID();
         const start = performance.now();
-        session.send(row.question, [], false, false, undefined, [], id, undefined, false, { peer });
+        session.send(row.question, [], { inputFiles: [], clientMessageId: id, ownerInput: { peer } });
         // Дать завершиться цепочке микрозадач Session. Конец замера уже записан при публикации.
         await new Promise<void>(resolve => setImmediate(resolve));
         if (warmup) continue;

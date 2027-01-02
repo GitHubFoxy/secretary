@@ -52,7 +52,7 @@ function fixture(scenario='',allow='video,cool',gate?:Promise<void>){
   const peer=()=>{};
   const main=sessions.get(1);
   function send(text=request,id=crypto.randomUUID()){
-    main.send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+    main.send(text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer} });
   }
   return {send,peer,main,db,sent,answers,sessions,answer:()=>next.promise,
     [Symbol.dispose](){db.close();rmSync(dir,{recursive:true,force:true});}};
@@ -131,7 +131,7 @@ test('После аварии прерванная запись помечает
     for(let i=0;i<2;i++){
       const loaded=new Sessions(f.db,{turns:{claude:async()=>{throw Error('Повтор');}},onChange(){},onEvent(){},async checkModel(){}});
       loaded.load(dir);
-      loaded.get(1).send(request,[],false,false,undefined,[],id,undefined,false,{peer:f.peer});
+      loaded.get(1).send(request, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer:f.peer} });
     }
     expect(f.db.query("SELECT count(*) FROM events WHERE json LIKE '%прервана перезапуском%'").values()[0][0]).toBe(1);
     expect(f.db.query('SELECT count(*) FROM pending_device_actions').values()[0][0]).toBe(0);
@@ -189,7 +189,7 @@ test('Отмена устройства через steer не направляе
   await Bun.sleep(0);
   expect(f.main.busy).toBeTrue();
   const result=f.answer();
-  f.main.send('Отмени',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:f.peer,steer:true});
+  f.main.send('Отмени', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: {peer:f.peer,steer:true} });
   await result;
   await Bun.sleep(5);
   expect(f.answers.join(' ')).toContain('LG — отменено');

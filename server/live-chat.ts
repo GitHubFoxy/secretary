@@ -47,7 +47,7 @@ export class LiveChat {
     } else {
       const target = this.sessions.get(thread);
       if ('node_id' in target.info && target.info.node_id) throw new Error('Маршрут к машине недоступен');
-      target.send(text, [], false, false, undefined, [], clientId, undefined, false, 'dictation');
+      target.send(text, [], { inputFiles: [], clientMessageId: clientId, ownerInput: 'dictation' });
     }
     if (thread === SECRETARY_ID && this.db.query('SELECT 1 FROM geo_requests WHERE source=?').get(clientId))
       return 'Ответ на запрос о напоминании сохранён в чате.';

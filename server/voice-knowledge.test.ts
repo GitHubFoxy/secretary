@@ -93,7 +93,7 @@ test('Голосовое сообщение с подписью и повтор�
   using f=await fixture();
   function note(text:string) {
     const id=crypto.randomUUID();
-    for(let i=0;i<2;i++) f.main.send('[Голосовое 0:04] '+text,[],false,false,undefined,[],id,undefined,false,{peer:f.peer});
+    for(let i=0;i<2;i++) f.main.send('[Голосовое 0:04] '+text, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer:f.peer} });
   }
   note(question);
   note(source);
@@ -125,7 +125,7 @@ for (const input of [question,'Почему небо голубое?','']) test(
   using f=await fixture();
   const messages:any[]=[];
   const target=Object.assign(f.calls.target(f.cmd,f.peer),{localReply:(text:string)=>messages.push(text)});
-  const send=(text:string)=>f.main.send(text,[],false,true,target,[],crypto.randomUUID(),f.cmd.callId,false,{peer:f.peer});
+  const send=(text:string)=>f.main.send(text, [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: crypto.randomUUID(), callId: f.cmd.callId, ownerInput: {peer:f.peer} });
   send('Мой любимый цвет синий');
   await Bun.sleep(0);
   f.ask(input);

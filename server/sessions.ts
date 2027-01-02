@@ -295,7 +295,7 @@ export class Sessions {
       : undefined;
     delegated = delegated && row.parent_id === null;
     let receipt;
-    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, dictation ? 'dictation' : false, delegated, legacyMode, independentVoice, parent);
+    if (mode === undefined) target.send(message, undefined, { immediate, clientMessageId, ownerInput: dictation ? 'dictation' : false, delegated, mode: legacyMode, independentVoice, parent });
     else receipt = target.sendDelegated(message, mode, clientMessageId, delegated, independentVoice, parent,returnVoice);
     const status = target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status;
     return { id: target.id, status, ...receipt };

@@ -216,7 +216,7 @@ test('#578 auto_skill требует текст до регистрации ID �
       }
       return text === summary('CHAT') ? chat.promise : 'Готово';
     };
-    const send = (text:string) => parent.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+    const send = (text:string) => parent.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true });
     for (const text of [summary('A'),correction,summary('B'),correction]) {
       send(text);
       while (parent.busy) await Bun.sleep(0);

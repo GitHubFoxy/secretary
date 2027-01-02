@@ -452,7 +452,7 @@ for (const personal of [true,false]) test('#585 временная модель 
   const {sessions,target,calls,sourceId,settings,quota}=await setup();
   quota.codex=80;
   await sessions.saveSwitchSettings(sourceId,{...settings,mode:'auto'},0);
-  const send=(text:string,owner:boolean)=>target.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
+  const send=(text:string,owner:boolean)=>target.send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: owner });
   for(const owner of [true,false]){
     send(owner?'PRIVATE':'TASK',owner);
     await tick();

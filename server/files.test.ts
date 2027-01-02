@@ -43,7 +43,7 @@ test('передаёт файл обоим harness и сохраняет его 
       const sessions = new Sessions(db, config); sessions.load('/tmp/secretary');
       for (const harness of ['claude', 'codex']) {
         const session = await sessions.create({harness, model:'m', reasoning:null, folder:'/tmp'});
-        session.send('', undefined, false, false, undefined, [file]);
+        session.send('', undefined, { inputFiles: [file] });
         const call = calls.at(-1);
         assert.equal(call.text, 'Файл: ' + filePath(file) + ' (test.pdf, 3 байт)');
         const restored = new Sessions(db, config); restored.load('/tmp/secretary');

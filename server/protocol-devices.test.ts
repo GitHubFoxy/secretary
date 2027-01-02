@@ -49,7 +49,7 @@ function fixture(){
   sessions.load(root);
   sessions.setFastMode(true);
   const id=crypto.randomUUID();
-  const send=()=>sessions.get(1).send(request,[],false,false,undefined,[],id,undefined,false,{peer});
+  const send=()=>sessions.get(1).send(request, [], { inputFiles: [], clientMessageId: id, ownerInput: {peer} });
   return {root,file,config,save,sample,stop,socket,run,node,protocol,send,events,db,ready,sessions,peer,
     revoke(){active=false;},get reads(){return reads;},get writes(){return writes;},
     [Symbol.dispose](){db.close();rmSync(root,{recursive:true,force:true});}};

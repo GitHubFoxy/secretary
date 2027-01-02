@@ -22,7 +22,7 @@ test('обучение из прямого хода, перенос, откат,
  const create=()=>sessions.create({folder:'/test',harness:'claude',model:'opus',reasoning:null});
  const a=await create(),b=await create();
  async function ask(id:number,text:string,owner=true){
-   sessions.get(id).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
+   sessions.get(id).send(text, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: owner });
    await Bun.sleep(5);
  }
  const report='Сводка выполненных за вчера\nAlpha | готово | 2026-05-10T09:00Z | 2026-05-11T09:00Z';

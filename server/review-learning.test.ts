@@ -26,7 +26,7 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  const first='Исключи серый цвет.',second='Пропусти синий цвет.';
  const result=(step:string)=>'Зелёный\nСпособ:\n'+step+'\nОставь каждый цвет один раз.';
  async function ask(input:string,reply='Понял',session=a,owner=true){
-   answer=reply;session.send(input,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
+   answer=reply;session.send(input, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: owner });
    await Bun.sleep(8);expect(session.busy).toBeFalse();
  }
  const confirm='Способ верный';
@@ -90,7 +90,7 @@ test('blind controls require different verified inputs, preserve approval and is
   const steps='Пропусти серый цвет.\nОставь каждый цвет один раз.';
   async function ask(input:string,output:string,s=a,owner=true) {
    answer=output;prompt='';
-   s.send(input,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
+   s.send(input, [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: owner });
    await Bun.sleep(16);expect(s.busy).toBeFalse();
   }
   async function sample(data:string,expected:string,actual=expected,body=steps){
@@ -101,7 +101,7 @@ test('blind controls require different verified inputs, preserve approval and is
   expect(prompt).not.toContain('QA_MEMORY');
   expect(prompt).toContain('На первой строке только итог');
   for(const task of ['Тема два: строка\nещё строка','Тема 2: строка','Тема два: строка\nКонтрольный ответ: другой']){
-    expect(()=>a.send(task+'\nКонтрольный ответ: контроль',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true)).toThrow('Неверный формат');
+    expect(()=>a.send(task+'\nКонтрольный ответ: контроль', [], { inputFiles: [], clientMessageId: crypto.randomUUID(), ownerInput: true })).toThrow('Неверный формат');
     expect(prompt).not.toContain('Контрольный ответ');
   }
   await sample('серый синий','синий');

@@ -12,7 +12,7 @@ for (const delivery of ['user','cancelled','delivery_uncertain'] as const)
     const {db,sessions,calls} = setup();
     const parent = sessions.get(1);
     const target = Object.assign(() => {}, {signal:new AbortController().signal});
-    parent.send('проверь', [], false, true, target, [], crypto.randomUUID(), crypto.randomUUID());
+    parent.send('проверь', [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: crypto.randomUUID(), callId: crypto.randomUUID() });
     const {taskId} = await sessions.callTasks.run({action:'start', message:'проверь'});
     const status = () => sessions.callTasks.run({action:'status', taskId});
     calls[1].options.onEvent({type:'result', result:'Блокер: нет доступа'});
@@ -51,7 +51,7 @@ for (const mode of ['звонок', 'восстановление', 'ошибк�
     const sessions = load();
     const parent = sessions.get(1);
     const target = Object.assign(() => {}, {signal:new AbortController().signal});
-    parent.send('проверь', [], false, true, target, [], crypto.randomUUID(), crypto.randomUUID());
+    parent.send('проверь', [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: crypto.randomUUID(), callId: crypto.randomUUID() });
     const {taskId} = await sessions.callTasks.run({action:'start', message:'проверь'});
     await Bun.sleep(0);
     const status = () => sessions.callTasks.run({action:'status', taskId});

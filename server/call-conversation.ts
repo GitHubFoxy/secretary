@@ -126,7 +126,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
         else if (!generation.aborted) reply(answer,undefined,id);
       };
       const target=Object.assign(calls.target(cmd,send),{localReply,signal:control.signal});
-      session.send(text,[],false,true,target,[],id,cmd.callId,false,{peer:send});
+      session.send(text, [], { voice: true, speechTarget: target, inputFiles: [], clientMessageId: id, callId: cmd.callId, ownerInput: {peer:send} });
     } catch {event({kind:'task',message:'Не удалось подтвердить отправку. Проверьте историю.'});}
   };
   return {submit,reply,interrupt,close(){active.lifetime.signal.removeEventListener('abort',close);close();}};
